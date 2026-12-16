@@ -1,6 +1,9 @@
 #include "Tutor.h"
 
 #include "TextUtils.h"
+#include "GradeUtils.h"
+#include <algorithm>
+#include <stdexcept>
 
 #include <iostream>
 #include <sstream>
@@ -25,11 +28,11 @@ Tutor::Tutor(string personID,
              int currentStudents,
              Vector<string> teachingClasses,
              Vector<string> teachingAreas,
-             string achievements)
+             string achievements, Vector<string> teachingGrades)
     : Person(personID, fullName, phone, address, gender, dateOfBirth),
       profile_{subjects, degrees, yearsOfExperience, experienceDetails, ratePerHour,
                availability, isAvailable, currentStudents, teachingClasses, teachingAreas,
-               achievements} {}
+               achievements, {}} { setTeachingGrades(teachingGrades); }
 
 void Tutor::displayInfo() {
     cout << "Tutor: " << getPersonID() << " - " << getFullName() << endl;
@@ -57,6 +60,11 @@ string Tutor::toString() {
         oss << TextUtils::cleanField(profile_.teachingAreas[i]);
     }
     oss << "|" << (profile_.isAvailable ? "true" : "false") << "|" << profile_.currentStudents;
+    oss << "|grades=";
+    for (size_t i = 0; i < profile_.teachingGrades.size(); ++i) {
+        if (i) oss << ",";
+        oss << profile_.teachingGrades[i];
+    }
     return oss.str();
 }
 
@@ -162,4 +170,20 @@ void Tutor::setTeachingAreas(Vector<string> value) {
 
 void Tutor::setAchievements(string value) {
     profile_.achievements = value;
+}
+
+const Vector<string>& Tutor::getTeachingGrades() const { return profile_.teachingGrades; }
+void Tutor::setTeachingGrades(Vector<string> value) {
+    if (!GradeUtils::validList(value)) throw std::invalid_argument("Invalid teaching grade");
+    Vector<string> unique;
+    for (int i = 1; i <= 12; ++i) {
+        const string grade = to_string(i);
+        for (const auto& item : value) if (item == grade) { unique.push_back(grade); break; }
+    }
+    profile_.teachingGrades = unique;
+}
+bool Tutor::teachesGrade(const string& grade) const {
+    if (!GradeUtils::valid(grade)) return false;
+    for (const auto& item : profile_.teachingGrades) if (item == grade) return true;
+    return false;
 }

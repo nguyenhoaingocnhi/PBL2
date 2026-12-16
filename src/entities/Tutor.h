@@ -18,6 +18,7 @@ struct TutorProfile {
     Vector<string> teachingClasses;
     Vector<string> teachingAreas;
     string achievements;
+    Vector<string> teachingGrades;
 };
 
 class Tutor : public Person {
@@ -39,7 +40,7 @@ public:
           int currentStudents,
           Vector<string> teachingClasses,
           Vector<string> teachingAreas,
-          string achievements);
+          string achievements, Vector<string> teachingGrades = {});
 
     void displayInfo() override;
     string toString() override;
@@ -73,6 +74,9 @@ public:
     void setTeachingClasses(Vector<string> value);
     void setTeachingAreas(Vector<string> value);
     void setAchievements(string value);
+    const Vector<string>& getTeachingGrades() const;
+    void setTeachingGrades(Vector<string> value);
+    bool teachesGrade(const string& grade) const;
 
 private:
     TutorProfile profile_;

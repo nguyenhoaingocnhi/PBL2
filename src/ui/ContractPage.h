@@ -3,7 +3,6 @@
 #include "ContractService.h"
 
 #include <QWidget>
-#include <QTabWidget>
 #include <QTableWidget>
 #include <QLineEdit>
 #include <QComboBox>
@@ -30,17 +29,19 @@ private:
     void exportPdf();
     void deleteContract();
     void cancelContract();
+    void updateSelectionActions();
     const ContractRecord* selected() const;
+    QString studentLabel(const ContractRecord& record) const;
+    QString tutorLabel(const ContractRecord& record) const;
     QString entityName(const ContractRecord& record) const;
     QString contractTypeTitle(const std::string& type) const;
-    QTableWidget* createTable(const QString& type);
+    QTableWidget* createTable();
 
     Vector<Student*>& students_;
     Vector<Tutor*>& tutors_;
     Vector<TutoringClass*>& classes_;
     ContractService service_;
-    QTabWidget* tabs_ = nullptr;
-    QTableWidget* tables_[3] = {nullptr,nullptr,nullptr};
+    QTableWidget* table_ = nullptr;
     QLineEdit* search_ = nullptr;
     QComboBox* paymentState_ = nullptr;
     QLabel* summary_ = nullptr;

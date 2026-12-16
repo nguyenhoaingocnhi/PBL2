@@ -15,6 +15,9 @@ struct TutoringClassData {
     string ratePerHour;
     string createdAt;
     string updatedAt;
+    string grade;
+    string gradeException; // empty, confirmed, or legacy
+    string tutorConsent;   // empty or confirmed
 };
 
 class TutoringClass {
@@ -29,7 +32,8 @@ public:
                   string status,
                   string ratePerHour,
                   string createdAt,
-                  string updatedAt);
+                  string updatedAt, string grade = "", string gradeException = "",
+                  string tutorConsent = "");
 
     string getClassID() const;
     string getStudentID() const;
@@ -41,6 +45,12 @@ public:
     string getRatePerHour() const;
     string getCreatedAt() const;
     string getUpdatedAt() const;
+    string getGrade() const;
+    string getGradeException() const;
+    string getTutorConsent() const;
+    void setGrade(string value);
+    void setGradeException(string value);
+    void setTutorConsent(string value);
 
     void setClassID(string value);
     void setStudentID(string value);

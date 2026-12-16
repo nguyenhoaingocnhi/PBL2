@@ -3,6 +3,7 @@
 #include "Algorithms.h"
 #include "TextUtils.h"
 #include "SubjectUtils.h"
+#include "GradeUtils.h"
 
 #include <cmath>
 #include <string>
@@ -106,7 +107,10 @@ MatchResult createMatchResult(Student& student, Tutor& tutor, const Vector<strin
     r.totalScore = round1(total);
 
     // ---- Lý do ghép (hiển thị trên giao diện) ----
-    if (!neededSubjects.empty()) {
+    if (tutor.teachesGrade(student.getGrade())) r.reasons.push_back("Dạy đúng khối " + student.getGrade());
+    if (neededSubjects.size() == 1 && matchedSubjects == 1) {
+        r.reasons.push_back("Đáp ứng môn đang tìm: " + neededSubjects[0]);
+    } else if (!neededSubjects.empty()) {
         r.reasons.push_back("Dạy được " + to_string(matchedSubjects) + "/" + to_string(neededSubjects.size()) +
                             " môn học sinh cần");
     }
@@ -135,9 +139,135 @@ MatchResult createMatchResult(Student& student, Tutor& tutor, const Vector<strin
     return r;
 }
 
+void sortMatches(Vector<MatchResult>& results) {
+    mergeSort(results, [](const MatchResult& a, const MatchResult& b) {
+        if (a.totalScore != b.totalScore) return a.totalScore > b.totalScore;
+        long long ra = TextUtils::toLongLong(a.tutor->getRatePerHour(), 0);
+        long long rb = TextUtils::toLongLong(b.tutor->getRatePerHour(), 0);
+        if (ra != rb) return ra < rb;
+        return a.tutor->getPersonID() < b.tutor->getPersonID();
+    });
+}
+
 }  // namespace
 
-bool MatchingService::meetsMandatoryRequirements(Student& student, Tutor& tutor) {
+// Chọn một môn đã đăng ký rồi dùng lại bộ lọc, điểm và Merge Sort hiện có.
+// Sao chép Student để không làm mất danh sách môn đăng ký gốc.
+Vector<MatchResult> MatchingService::matchForSubject(Student& student, Vector<Tutor*>& tutors,
+                                                     const string& requestedSubject) {
+    return analyzeForSubject(student, tutors, requestedSubject).eligibleCandidates;
+}
+
+MatchAnalysis MatchingService::analyzeForSubject(Student& student, Vector<Tutor*>& tutors,
+                                                 const string& requestedSubject) {
+    Vector<string> subjects;
+    subjects.push_back(requestedSubject);
+    return analyzeForSubjects(student, tutors, subjects);
+}
+
+MatchAnalysis MatchingService::analyzeForSubjects(Student& student, Vector<Tutor*>& tutors,
+                                                  const Vector<string>& requestedSubjects) {
+    MatchAnalysis analysis;
+    Vector<string> needed;
+    for (size_t i = 0; i < requestedSubjects.size(); ++i) {
+        const string selected = SubjectUtils::canonical(requestedSubjects[i]);
+        if (selected.empty() || !SubjectUtils::contains(student.getNeedSubjects(), selected))
+            return analysis;
+        if (!containsValue(needed, selected)) needed.push_back(selected);
+    }
+    if (needed.empty() || !GradeUtils::valid(student.getGrade())) return analysis;
+
+    Student request = student;
+    request.setNeedSubjects(needed);
+    const Vector<string> studentSlots = unique(TextUtils::splitNormalized(
+        request.getAvailableSchedule(), ','));
+    const long long budget = TextUtils::toLongLong(request.getBudgetPerHour(), 0);
+
+    for (size_t i = 0; i < tutors.size(); ++i) {
+        Tutor* tutor = tutors[i];
+        if (!tutor) continue;
+
+        const int matchedSubjects = countSubjectMatches(needed, tutor->getSubjects());
+        const bool missingSubject = matchedSubjects != static_cast<int>(needed.size());
+        if (missingSubject) ++analysis.rejectedBySubject;
+        const bool gradeMismatch = !tutor->teachesGrade(student.getGrade());
+        if (gradeMismatch) ++analysis.rejectedByGrade;
+
+        const long long rate = TextUtils::toLongLong(tutor->getRatePerHour(), 0);
+        const Vector<string> tutorSlots = unique(TextUtils::splitNormalized(
+            tutor->getAvailability(), ','));
+        const bool unavailable = !tutor->getIsAvailable();
+        const bool atCapacity = tutor->getCurrentStudents() >= kMaxStudentsPerTutor;
+        const bool overBudget = budget > 0 && (rate <= 0 || rate > budget);
+        const bool scheduleUnavailable = studentSlots.empty() || tutorSlots.empty() ||
+            countScheduleOverlap(studentSlots, tutorSlots) == 0;
+
+        if (unavailable) ++analysis.rejectedByAvailability;
+        if (atCapacity) ++analysis.rejectedByCapacity;
+        if (overBudget) ++analysis.rejectedByPrice;
+        if (scheduleUnavailable) ++analysis.rejectedBySchedule;
+
+        MatchResult result = createMatchResult(request, *tutor, needed, matchedSubjects);
+        if (missingSubject) continue;
+
+        if (gradeMismatch)
+            result.constraintFailures.push_back("Không đăng ký dạy khối " + student.getGrade());
+        if (unavailable)
+            result.constraintFailures.push_back("Gia sư hiện không nhận lớp");
+        if (atCapacity)
+            result.constraintFailures.push_back("Gia sư đã đủ sức chứa");
+        if (overBudget)
+            result.constraintFailures.push_back("Học phí vượt ngân sách");
+        if (scheduleUnavailable)
+            result.constraintFailures.push_back("Không trùng lịch rảnh");
+        for (size_t j = 0; j < result.constraintFailures.size(); ++j) {
+            if (j) result.rejectionReason += "; ";
+            result.rejectionReason += result.constraintFailures[j];
+        }
+
+        result.gradeOnlyMismatch = gradeMismatch && result.constraintFailures.size() == 1;
+        result.scheduleAvailable = !scheduleUnavailable;
+        if (result.constraintFailures.empty()) {
+            analysis.eligibleCandidates.push_back(result);
+        } else {
+            result.eligible = false;
+            for (size_t j = 0; j < result.constraintFailures.size(); ++j)
+                result.reasons.push_back(result.constraintFailures[j]);
+            analysis.nearCandidates.push_back(result);
+        }
+    }
+
+    sortMatches(analysis.eligibleCandidates);
+    sortMatches(analysis.nearCandidates);
+    return analysis;
+}
+
+bool MatchingService::meetsRequirementsForSubjects(Student& student, Tutor& tutor,
+                                                   const Vector<string>& requestedSubjects, bool allowGradeException) {
+    if (requestedSubjects.empty()) return false;
+    Vector<string> normalized;
+    for (size_t i = 0; i < requestedSubjects.size(); ++i) {
+        const string selected = SubjectUtils::canonical(requestedSubjects[i]);
+        if (selected.empty() || !SubjectUtils::contains(student.getNeedSubjects(), selected))
+            return false;
+        if (!containsValue(normalized, selected)) normalized.push_back(selected);
+    }
+    Student request = student;
+    request.setNeedSubjects(normalized);
+    return meetsMandatoryRequirements(request, tutor, allowGradeException);
+}
+
+bool MatchingService::meetsRequirementsForSubject(Student& student, Tutor& tutor,
+                                                  const string& requestedSubject) {
+    const string selected = SubjectUtils::canonical(requestedSubject);
+    if (selected.empty() || !SubjectUtils::contains(student.getNeedSubjects(), selected)) return false;
+    Student request = student;
+    request.setNeedSubjects({selected});
+    return meetsMandatoryRequirements(request, tutor);
+}
+
+bool MatchingService::meetsMandatoryRequirements(Student& student, Tutor& tutor, bool allowGradeException) {
+    if (!GradeUtils::valid(student.getGrade()) || (!allowGradeException && !tutor.teachesGrade(student.getGrade()))) return false;
     if (!tutor.getIsAvailable() || tutor.getCurrentStudents() >= kMaxStudentsPerTutor) return false;
     Vector<string> needed;
     Vector<string>& raw = student.getNeedSubjects();
@@ -181,13 +311,7 @@ Vector<MatchResult> MatchingService::matchStudentsToTutors(Student& student, Vec
         results.push_back(createMatchResult(student, *tutor, needed, matched));
     }
 
-    mergeSort(results, [](const MatchResult& a, const MatchResult& b) {
-        if (a.totalScore != b.totalScore) return a.totalScore > b.totalScore;
-        long long ra = TextUtils::toLongLong(a.tutor->getRatePerHour(), 0);
-        long long rb = TextUtils::toLongLong(b.tutor->getRatePerHour(), 0);
-        if (ra != rb) return ra < rb;  // cùng điểm: học phí thấp hơn đứng trước
-        return a.tutor->getPersonID() < b.tutor->getPersonID();
-    });
+    sortMatches(results);
     return results;
 }
 

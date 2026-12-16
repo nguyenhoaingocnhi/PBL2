@@ -12,6 +12,7 @@
 #include <QTableWidget>
 #include <QLineEdit>
 #include <QComboBox>
+#include <QListWidget>
 #include <QLabel>
 #include <QPushButton>
 #include <QVector>
@@ -110,8 +111,8 @@ private:
 
     // Matching UI references
     QComboBox* matchStudentCombo = nullptr;
-    QComboBox* matchSubjectCombo = nullptr; // all registered subjects or one subject
-    QTableWidget* matchCandidatesTable = nullptr; // all eligible tutors, score descending
+    QListWidget* matchSubjectList = nullptr;
+    QTableWidget* matchCandidatesTable = nullptr; // tutors covering selected subjects, ranked by fit
     QLabel* matchCandidatesSummary = nullptr;
     Vector<MatchResult> matchCandidateResults;
     QLabel* matchReqSubject = nullptr;
@@ -136,7 +137,8 @@ private:
     QPushButton* btnAcceptCandidate = nullptr;
     Student* currentMatchedStudent = nullptr;
     Tutor* currentMatchedTutor = nullptr;
-    string currentMatchedSubject; // empty => all registered subjects
+    bool currentMatchedSelectable = false;
+    Vector<string> currentMatchedSubjects;
 
     // Page creation
     QWidget* createDashboardPage();
@@ -175,6 +177,7 @@ private:
 
     // Matching methods
     void updateMatchingStudentReqs(int studentIndex);
+    Vector<string> selectedMatchSubjects() const;
     void clearMatchingCandidates();
     void selectMatchingCandidate(int row);
     void runSmartMatching();

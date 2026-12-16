@@ -11,6 +11,7 @@
 #include "TextUtils.h"
 #include "Validator.h"
 #include "ScheduleUtils.h"
+#include "GradeUtils.h"
 
 #include <array>
 #include <cstdio>
@@ -296,9 +297,17 @@ Vector<Tutor*> FileManager::loadTutors() {
         }
         Vector<string> subjects = splitString(parts[6], ',');
         Vector<string> areas = splitString(parts[12], ',');
+        Vector<string> grades;
+        if (parts.size() == 16 && parts[15].rfind("grades=", 0) == 0) {
+            grades = splitString(parts[15].substr(7), ',');
+            if (!GradeUtils::validList(grades)) {
+                refuseUnsafeData("tutor.txt: khối giảng dạy không hợp lệ tại dòng " + to_string(i + 1));
+                grades.clear();
+            }
+        }
         auto* tutor = new Tutor(parts[0], parts[1], parts[2], parts[3], parts[4], parts[5], subjects,
                                    parts[7], TextUtils::toInt(parts[8], 0), parts[9], parts[10], parts[11],
-                                   parts[13] == "true", TextUtils::toInt(parts[14], 0), {}, areas, "");
+                                   parts[13] == "true", TextUtils::toInt(parts[14], 0), {}, areas, "", grades);
         tutors.push_back(tutor);
     }
     return tutors;
@@ -318,9 +327,8 @@ Vector<TutoringClass*> FileManager::loadClasses() {
     Vector<string> lines = readLines(getDataPath("class.txt"));
     for (size_t i = 0; i < lines.size(); ++i) {
         auto parts = splitString(lines[i], '|');
-        // Current schema: 10 fields; legacy schema: 11 fields (column 7 was end date).
-        // Accept both formats to avoid silently losing old projects during upgrade.
-        if ((parts.size() != 10 && parts.size() != 11) ||
+        // Current schema: 13 fields; legacy formats: 10, 11, or 12 fields.
+        if ((parts.size() != 10 && parts.size() != 11 && parts.size() != 12 && parts.size() != 13) ||
             parts[0].empty() || !seen.insert(parts[0]).second) {
             refuseUnsafeData("class.txt: dòng " + to_string(i + 1) +
                              " sai số cột, trống ID hoặc trùng ID. Hãy sửa file trước khi lưu.");
@@ -335,9 +343,18 @@ Vector<TutoringClass*> FileManager::loadClasses() {
             refuseUnsafeData("class.txt: dòng " + to_string(i + 1) +
                              " có ngày, học phí, lịch hoặc trạng thái không hợp lệ.");
         }
+        const bool modern = parts.size() >= 12;
+        const string grade = modern ? parts[10] : GradeUtils::fromTitle(parts[3]);
+        const string exception = modern ? parts[11] : (parts[2].empty() ? "" : "legacy");
+        const string tutorConsent = parts.size() == 13 ? parts[12] : "";
+        if (modern && ((!grade.empty() && !GradeUtils::valid(grade)) ||
+            (exception != "" && exception != "confirmed" && exception != "legacy") ||
+            (tutorConsent != "" && tutorConsent != "confirmed")))
+            refuseUnsafeData("class.txt: thông tin khối không hợp lệ tại dòng " + to_string(i + 1));
         classes.push_back(new TutoringClass(parts[0], parts[1], parts[2], parts[3], parts[4], parts[5],
                                             parts[statusColumn], parts[statusColumn + 1],
-                                            parts[statusColumn + 2], parts[statusColumn + 3]));
+                                            parts[statusColumn + 2], parts[statusColumn + 3], grade, exception,
+                                            tutorConsent));
     }
     return classes;
 }
@@ -352,7 +369,8 @@ void FileManager::saveClasses(Vector<TutoringClass*>& classes) {
             << TextUtils::cleanField(c->getSchedule()) << "|" << TextUtils::cleanField(c->getStartDate()) << "|"
             << TextUtils::cleanField(c->getStatus()) << "|"
             << TextUtils::cleanField(c->getRatePerHour()) << "|" << TextUtils::cleanField(c->getCreatedAt()) << "|"
-            << TextUtils::cleanField(c->getUpdatedAt()) << "\n";
+            << TextUtils::cleanField(c->getUpdatedAt()) << "|" << c->getGrade() << "|" << c->getGradeException()
+            << "|" << c->getTutorConsent() << "\n";
     }
     writeFileAtomically(getDataPath("class.txt"), out.str());
 }
@@ -382,7 +400,8 @@ bool FileManager::saveAll(Vector<Student*>& students, Vector<Tutor*>& tutors,
                      TextUtils::cleanField(c->getStatus()) + "|" +
                      TextUtils::cleanField(c->getRatePerHour()) + "|" +
                      TextUtils::cleanField(c->getCreatedAt()) + "|" +
-                     TextUtils::cleanField(c->getUpdatedAt()) + "\n";
+                     TextUtils::cleanField(c->getUpdatedAt()) + "|" + c->getGrade() + "|" +
+                     c->getGradeException() + "|" + c->getTutorConsent() + "\n";
     }
     const fs::path pending = dir / ".tutorflow_pending";
     const fs::path committed = dir / ".tutorflow_committed";

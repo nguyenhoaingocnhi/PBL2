@@ -21,8 +21,8 @@ public:
     static bool isAssigned(const TutoringClass& item);
     static bool canReceiveStudents(Tutor& tutor);
 
-    bool create(const TutoringClass& candidate, std::string& error);
-    bool update(const std::string& id, const TutoringClass& candidate, std::string& error);
+    bool create(const TutoringClass& candidate, std::string& error, bool confirmTutorExceptions = false);
+    bool update(const std::string& id, const TutoringClass& candidate, std::string& error, bool confirmTutorExceptions = false);
     bool remove(const std::string& id, std::string& error);
 
     // Profile edits are transactions too: reject edits invalidating existing
@@ -33,6 +33,7 @@ public:
     // Candidate dates for a NEW assignment, excluding all other bookings of
     // the student AND the tutor; based on available days, not raw overlap.
     Vector<std::string> availableSlots(Student& student, Tutor& tutor) const;
+    Vector<std::string> unreservedSlots(Student& student, Tutor& tutor) const;
 
     bool canDeleteStudent(const std::string& id) const;
     bool canDeleteTutor(const std::string& id) const;
@@ -53,5 +54,6 @@ private:
     TutoringClass* classById(const std::string& id) const;
     bool validate(const TutoringClass& candidate, const std::string& replacingId,
                   std::string& error) const;
+    bool prepareGrade(TutoringClass& candidate, const TutoringClass* previous, bool confirmed, std::string& error) const;
     bool persist(std::string& error);
 };

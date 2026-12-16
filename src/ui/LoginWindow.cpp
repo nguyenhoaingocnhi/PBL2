@@ -156,7 +156,18 @@ LoginWindow::LoginWindow(QWidget* parent) : QWidget(parent),
 
     // ---------- Thẻ đăng nhập ----------
     addText(QString::fromUtf8("Đăng nhập"), kNavy, 895, 118, 520, 60, 43, QFont::ExtraBold);
-    addText(QString::fromUtf8("Chào mừng bạn quay trở lại! 👋"), kMuted, 895, 178, 560, 38, 25, QFont::Normal);
+    addText(QString::fromUtf8("Chào mừng bạn quay trở lại!"), kMuted, 895, 178, 560, 38, 25, QFont::Normal);
+    // Same position and styling: use a local Lucide hand instead of a system emoji.
+    auto* welcomeHand = new QLabel(this);
+    welcomeHand->setAttribute(Qt::WA_TransparentForMouseEvents);
+    welcomeHand->setStyleSheet("background:transparent;");
+    QPixmap handPixmap(":/lucide/hand.png");
+    if (!handPixmap.isNull()) {
+        QPainter painter(&handPixmap);
+        painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
+        painter.fillRect(handPixmap.rect(), QColor(kMuted));
+    }
+    addSlot(welcomeHand, 1295, 183, 22, 22).pixmap = handPixmap;
 
     addImage("login/icon_user.png", 892, 246, 46, 50);
     addText(QString::fromUtf8("Tài khoản"), kNavy, 956, 250, 300, 34, 22, QFont::DemiBold);

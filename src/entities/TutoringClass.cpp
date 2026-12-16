@@ -13,9 +13,11 @@ TutoringClass::TutoringClass(string classID,
                              string status,
                              string ratePerHour,
                              string createdAt,
-                             string updatedAt)
+                             string updatedAt, string grade, string gradeException,
+                             string tutorConsent)
     : data_{classID, studentID, tutorID, subject, schedule, startDate,
-            status, ratePerHour, createdAt, updatedAt} {}
+            status, ratePerHour, createdAt, updatedAt, grade, gradeException,
+            tutorConsent} {}
 
 string TutoringClass::getClassID() const {
     return data_.classID;
@@ -96,3 +98,10 @@ void TutoringClass::setCreatedAt(string value) {
 void TutoringClass::setUpdatedAt(string value) {
     data_.updatedAt = value;
 }
+
+string TutoringClass::getGrade() const { return data_.grade; }
+string TutoringClass::getGradeException() const { return data_.gradeException; }
+string TutoringClass::getTutorConsent() const { return data_.tutorConsent; }
+void TutoringClass::setGrade(string value) { data_.grade = value; }
+void TutoringClass::setGradeException(string value) { data_.gradeException = value; }
+void TutoringClass::setTutorConsent(string value) { data_.tutorConsent = value; }

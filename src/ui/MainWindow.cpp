@@ -8,6 +8,9 @@
 #include "Validator.h"
 #include "Algorithms.h"
 #include "ScheduleUtils.h"
+#include "GradeUtils.h"
+#include "SubjectUtils.h"
+#include "UiFeedback.h"
 
 #include <QAbstractItemView>
 #include <QButtonGroup>
@@ -25,6 +28,10 @@
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPainter>
+#include <QIcon>
+#include <QPixmap>
+#include <QSize>
+#include <QCoreApplication>
 #include <QStyle>
 #include <QRegularExpression>
 #include <QRegularExpressionValidator>
@@ -142,6 +149,102 @@ QString subjectInputError(const QString& text, const QString& label) {
     return {};
 }
 
+QString teachingGradeError(const QString& text) {
+    const auto items = text.split(',');
+    for (const auto& item : items) {
+        if (!GradeUtils::valid(item.trimmed().toStdString()))
+            return QString::fromUtf8("Chọn ít nhất một khối từ 1 đến 12, cách nhau bằng dấu phẩy (VD: 6, 7, 8).");
+    }
+    return {};
+}
+
+QString gradeText(const Tutor& tutor) {
+    QStringList names;
+    for (const auto& grade : tutor.getTeachingGrades()) names << QString::fromStdString(grade);
+    return names.isEmpty() ? QString::fromUtf8("Chưa khai báo") : names.join(", ");
+}
+
+bool requiresTutorConsent(const string& error) {
+    return error.rfind("CONSENT_REQUIRED:", 0) == 0;
+}
+
+bool confirmTutorConsent(QWidget* parent, Student* student, Tutor* tutor,
+                         const string& error) {
+    if (!student || !tutor) return false;
+    const string details = error.substr(string("CONSENT_REQUIRED:").size());
+    QMessageBox box(QMessageBox::Warning, QString::fromUtf8("Xác nhận gia sư đồng ý"),
+        QString::fromUtf8("Gia sư: %1\nHọc sinh: %2 (khối %3)\n\nNgoại lệ cần xác nhận: %4\n\nBạn đã xác nhận gia sư đồng ý nhận lớp với các điều kiện này chưa?")
+            .arg(QString::fromStdString(tutor->getFullName()),
+                 QString::fromStdString(student->getFullName()),
+                 QString::fromStdString(student->getGrade()),
+                 QString::fromStdString(details)),
+        QMessageBox::NoButton, parent);
+    auto* yes = box.addButton(QString::fromUtf8("Đã xác nhận – tiếp tục"), QMessageBox::AcceptRole);
+    auto* no = box.addButton(QString::fromUtf8("Hủy"), QMessageBox::RejectRole);
+    box.setDefaultButton(no);
+    box.setEscapeButton(no);
+    box.exec();
+    return box.clickedButton() == yes;
+}
+
+// Bind registered subjects to the selected student's grade; no arbitrary class title input.
+void bindClassSubjects(QDialog& dialog, QComboBox* students, QListWidget* choices, QLineEdit* title,
+                       QLabel* gradeLabel, std::function<Student*(const string&)> lookup,
+                       TutoringClass* existing = nullptr) {
+    title->setReadOnly(true);
+    choices->setMaximumHeight(104);
+    auto render = [=]() {
+        auto* student = lookup(students->currentData().toString().toStdString());
+        if (!student) { title->clear(); return; }
+        QStringList picked;
+        Vector<string> selected;
+        for (int i = 0; i < choices->count(); ++i) {
+            auto* item = choices->item(i);
+            if (item->checkState() != Qt::Checked) continue;
+            picked << item->text();
+            selected.push_back(item->text().toStdString());
+        }
+        if (picked.isEmpty()) { title->clear(); return; }
+        if (existing && existing->getStudentID() == student->getPersonID()) {
+            const auto old = SubjectUtils::parseClassSubjects(existing->getSubject());
+            bool same = old.size() == selected.size();
+            for (const auto& item : selected) if (!SubjectUtils::contains(old, item)) same = false;
+            if (same) { title->setText(QString::fromStdString(existing->getSubject())); return; }
+        }
+        title->setText(QString::fromStdString(student->getGrade()) + " - " + picked.join(", "));
+    };
+    auto fill = [=]() {
+        choices->blockSignals(true);
+        choices->clear();
+        auto* student = lookup(students->currentData().toString().toStdString());
+        gradeLabel->setText(student ? QString::fromStdString(student->getGrade()) : QString::fromUtf8("—"));
+        if (student) {
+            const bool sameStudent = existing && existing->getStudentID() == student->getPersonID();
+            const auto previous = sameStudent ? SubjectUtils::parseClassSubjects(existing->getSubject()) : Vector<string>{};
+            for (const auto& subject : student->getRegisteredSubjects()) {
+                auto* item = new QListWidgetItem(QString::fromStdString(subject), choices);
+                item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+                item->setCheckState(sameStudent ? (SubjectUtils::contains(previous, subject) ? Qt::Checked : Qt::Unchecked)
+                                                : (choices->count() == 1 ? Qt::Checked : Qt::Unchecked));
+            }
+            if (sameStudent && existing->getStatus() == "Hoàn thành") {
+                // Preserve historical subject even if the student no longer registers it.
+                for (const auto& subject : previous) {
+                    if (SubjectUtils::contains(student->getRegisteredSubjects(), subject)) continue;
+                    auto* item = new QListWidgetItem(QString::fromStdString(subject), choices);
+                    item->setCheckState(Qt::Checked);
+                }
+                gradeLabel->setText(QString::fromStdString(existing->getGrade()));
+            }
+        }
+        choices->blockSignals(false);
+        render();
+    };
+    QObject::connect(students, QOverload<int>::of(&QComboBox::currentIndexChanged), &dialog, [fill](int) { fill(); });
+    QObject::connect(choices, &QListWidget::itemChanged, &dialog, [render](QListWidgetItem*) { render(); });
+    fill();
+}
+
 QString scheduleInputError(const QString& text) {
     return ScheduleUtils::valid(text.toStdString()) ? QString() :
         QString::fromUtf8("Lịch chỉ gồm T2, T3, T4, T5, T6, T7, CN (phân tách bằng dấu phẩy).");
@@ -162,6 +265,7 @@ public:
         markInvalid(f, !err.isEmpty());
         // Each field owns its error label; place it immediately beneath the input.
         auto* error = qobject_cast<QLabel*>(f->property("validationLabel").value<QObject*>());
+        if (!error && err.isEmpty()) return;
         if (!error) {
             error = new QLabel(f->parentWidget());
             error->setObjectName("inlineValidationError");
@@ -194,6 +298,7 @@ void attachLive(QLineEdit* e, std::function<QString(const QString&)> fn) {
         markInvalid(e, !error.isEmpty());
         // Keep the message local to its input, without interrupting the form.
         auto* label = qobject_cast<QLabel*>(e->property("validationLabel").value<QObject*>());
+        if (!label && error.isEmpty()) return;
         if (!label) {
             if (auto* form = qobject_cast<QFormLayout*>(e->parentWidget()->layout())) {
                 label = new QLabel(e->parentWidget());
@@ -217,6 +322,7 @@ QLineEdit* birthDateField(QWidget* parent, const QString& existing = QString()) 
     edit->setPlaceholderText(QString::fromUtf8("Vd: 25/12/2008 (dd/MM/yyyy)"));
     edit->setToolTip(QString::fromUtf8("Bắt buộc nhập đúng dd/MM/yyyy, ví dụ 25/12/2008."));
     edit->setMaxLength(10);
+    edit->setAccessibleName(QString::fromUtf8("Ngày sinh (dd/MM/yyyy)"));
     edit->setValidator(new QRegularExpressionValidator(
         QRegularExpression("(?:0[1-9]|[12][0-9]|3[01])/(?:0[1-9]|1[0-2])/[0-9]{4}"), edit));
     if (!existing.isEmpty()) edit->setText(existing);
@@ -226,6 +332,46 @@ QLineEdit* birthDateField(QWidget* parent, const QString& existing = QString()) 
 }  // namespace
 
 namespace {
+// Lucide stroke icons bundled as local Qt resources. No emoji font or runtime network dependency.
+QPixmap lucidePixmap(const QString& name, const QColor& color, int size = 18) {
+    const QPixmap source(QString(":/lucide/%1.png").arg(name));
+    if (source.isNull()) return {};
+    constexpr int scale = 3; // sharp 18–20px icons on high-density displays
+    QPixmap icon = source.scaled(size * scale, size * scale, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    QPainter painter(&icon);
+    painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
+    painter.fillRect(icon.rect(), color);
+    painter.end();
+    icon.setDevicePixelRatio(scale);
+    return icon;
+}
+
+void setLucide(QPushButton* button, const QString& name, const QColor& color, int size = 18) {
+    button->setIcon(QIcon(lucidePixmap(name, color, size)));
+    button->setIconSize(QSize(size, size));
+}
+
+void setLucide(QLabel* label, const QString& name, const QColor& color, int size = 18) {
+    label->setPixmap(lucidePixmap(name, color, size));
+    label->setAlignment(Qt::AlignCenter);
+}
+
+QWidget* lucideHeading(const QString& name, const QString& title, int fontSize,
+                       const QString& color, QWidget* parent = nullptr) {
+    auto* widget = new QWidget(parent);
+    auto* row = new QHBoxLayout(widget);
+    row->setContentsMargins(0, 0, 0, 0);
+    row->setSpacing(8);
+    auto* icon = new QLabel(widget);
+    setLucide(icon, name, QColor(color), fontSize <= 13 ? 18 : 20);
+    row->addWidget(icon);
+    auto* text = new QLabel(title, widget);
+    text->setStyleSheet(QString("background:transparent;border:none;color:%1;font-size:%2px;font-weight:700;")
+                        .arg(color).arg(fontSize));
+    row->addWidget(text);
+    row->addStretch();
+    return widget;
+}
 
 // Color palette matching the modern dashboard theme
 // Phong cách TutorHub: sidebar xanh đen, điểm nhấn gradient xanh pastel (teal -> xanh da trời).
@@ -287,7 +433,10 @@ QWidget* dialogHeader(const QString& title) {
     h->setStyleSheet(QString("QFrame#dialogHeader { background:%1; border:none; border-radius:12px; }").arg(GRADIENT));
     auto* l = new QHBoxLayout(h);
     l->setContentsMargins(18, 0, 18, 0);
-    auto* t = new QLabel(QString::fromUtf8("🎓  ") + title, h);
+    auto* t = new QLabel(title, h);
+    auto* dialogIcon = new QLabel(h);
+    setLucide(dialogIcon, "graduation-cap", QColor("#FFFFFF"), 20);
+    l->addWidget(dialogIcon);
     t->setStyleSheet(QString("background:transparent; color:%1; font-size:16px; font-weight:800;").arg(ON_ACCENT));
     l->addWidget(t);
     l->addStretch();
@@ -299,6 +448,7 @@ QLabel* label(const QString& text, int size = 13, bool bold = false,
     auto* l = new QLabel(text);
     l->setStyleSheet(QString("background:transparent;border:none;color:%1;font-size:%2px;%3")
                      .arg(color).arg(size).arg(bold ? "font-weight:700;" : "font-weight:400;"));
+    l->setToolTip(text);
     return l;
 }
 
@@ -330,9 +480,11 @@ QPushButton* button(const QString& text, bool primary = true, QWidget* parent = 
         ? "QPushButton { background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #1FC8FF,stop:1 #2F6BFF); color:#FFFFFF; border:1px solid rgba(255,255,255,160); border-radius:12px; "
           "padding:0 18px; font-size:12px; font-weight:700; }"
           "QPushButton:hover { background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #12B4EE,stop:1 #2459F0); }"
+          "QPushButton:disabled { background:#CBD5EA;color:#7385A9;border:1px solid #DCE4FA; }"
         : "QPushButton { background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #FFFFFF,stop:1 #EEF2FF); color:#2F4BB8; border:1px solid #DCE4FA; "
           "border-radius:12px; padding:0 18px; font-size:12px; font-weight:700; }"
-          "QPushButton:hover { background:#E6EDFF; border:1px solid #AFC3FF; }");
+          "QPushButton:hover { background:#E6EDFF; border:1px solid #AFC3FF; }"
+          "QPushButton:disabled { background:#EDF1F8;color:#8F9AB1;border:1px solid #DCE4FA; }");
     return b;
 }
 
@@ -344,7 +496,8 @@ QPushButton* blueButton(const QString& text, QWidget* parent = nullptr) {
     b->setStyleSheet(
         "QPushButton { background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #6C8CFF,stop:1 #8E5CFF); color:#FFFFFF; border:1px solid rgba(255,255,255,160); border-radius:12px; "
         "padding:0 18px; font-size:12px; font-weight:700; }"
-        "QPushButton:hover { background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #5878F0,stop:1 #7C48F0); }");
+        "QPushButton:hover { background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #5878F0,stop:1 #7C48F0); }"
+        "QPushButton:disabled { background:#CBD5EA;color:#7385A9;border:1px solid #DCE4FA; }");
     return b;
 }
 
@@ -421,7 +574,17 @@ QWidget* userAvatarItem(const QString& initials, const QString& name,
     col->setContentsMargins(0, 0, 0, 0);
     col->setSpacing(1);
     col->addWidget(label(name, 13, true, TEXT_MAIN));
-    if (!sub.isEmpty()) col->addWidget(label(sub, 11, false, TEXT_MUTED));
+    if (!sub.isEmpty()) {
+        auto* subRow = new QHBoxLayout;
+        subRow->setContentsMargins(0, 0, 0, 0);
+        subRow->setSpacing(4);
+        auto* phoneIcon = new QLabel(w);
+        setLucide(phoneIcon, "phone", QColor(TEXT_MUTED), 12);
+        subRow->addWidget(phoneIcon);
+        subRow->addWidget(label(sub, 11, false, TEXT_MUTED));
+        subRow->addStretch();
+        col->addLayout(subRow);
+    }
     l->addLayout(col);
     l->addStretch();
     return w;
@@ -434,7 +597,7 @@ void styleTable(QTableWidget* table, const QString& /*accent*/ = "#2458E6") {
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     table->setShowGrid(false);
     table->verticalHeader()->setVisible(false);
-    table->setFocusPolicy(Qt::NoFocus);
+    table->setFocusPolicy(Qt::StrongFocus); // keyboard row navigation and accessibility
     table->setStyleSheet(QString(
         "QTableWidget { background:#FFFFFF; alternate-background-color:#F6F8FF; border:none; "
         "color:#4A587F; font-size:12px; }"
@@ -450,7 +613,7 @@ void styleTable(QTableWidget* table, const QString& /*accent*/ = "#2458E6") {
     table->horizontalHeader()->setHighlightSections(false);
     table->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     table->verticalHeader()->setDefaultSectionSize(60);
-    table->setTextElideMode(Qt::ElideNone);
+    table->setTextElideMode(Qt::ElideRight);
     table->setWordWrap(false);
     table->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
     table->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
@@ -473,7 +636,20 @@ void fitColumns(QTableWidget* t) {
     for (int r = 0; r < t->rowCount(); ++r) t->setRowHidden(r, false);
     t->resizeColumnsToContents();
     for (int c = 0; c < t->columnCount(); ++c) {
-        t->setColumnWidth(c, qMax(t->columnWidth(c) + 24, 90));
+        t->setColumnWidth(c, qBound(90, t->columnWidth(c) + 24, 420));
+        if (auto* header = t->horizontalHeaderItem(c))
+            header->setToolTip(header->text());
+    }
+    // Data is not truncated irretrievably: hovering shows the complete value.
+    for (int r = 0; r < t->rowCount(); ++r) {
+        for (int c = 0; c < t->columnCount(); ++c) {
+            if (auto* item = t->item(r, c)) item->setToolTip(item->text());
+            if (auto* widget = t->cellWidget(r, c)) {
+                const auto labels = widget->findChildren<QLabel*>();
+                for (auto* valueLabel : labels)
+                    if (!valueLabel->text().isEmpty()) valueLabel->setToolTip(valueLabel->text());
+            }
+        }
     }
     auto& hooks = pagerHooks();
     auto it = hooks.find(t);
@@ -883,7 +1059,7 @@ QFrame* welcomeStrip(QVector<QLabel*>& out) {
                             : QString::fromUtf8("Chào buổi tối,");
     auto* col = new QVBoxLayout;
     col->setSpacing(2);
-    col->addWidget(label(QString::fromUtf8("👋  ") + greet, 14, true, "#0F1E4A"));
+    col->addWidget(lucideHeading("hand", greet, 14, "#0F1E4A"));
     col->addWidget(label("Admin User!", 28, true, "#0F1E4A"));
     col->addWidget(label(QString::fromUtf8("Chúc bạn một ngày làm việc hiệu quả cùng TutorFlow!"), 12, false, "#7F8BB0"));
     col->addStretch();
@@ -891,9 +1067,9 @@ QFrame* welcomeStrip(QVector<QLabel*>& out) {
 
     struct Tile { const char* icon; const char* title; const char* iconBg; const char* bg; };
     const Tile tiles[3] = {
-        {"👥", "Tổng học sinh", "#E6EEFF", "#FFFFFF"},
-        {"🎓", "Tổng gia sư", "#D3F4E3", "#F2FBF7"},
-        {"📖", "Lớp học đang diễn ra", "#E8EBFD", "#F2F4FF"}};
+        {"users", "Tổng học sinh", "#E6EEFF", "#FFFFFF"},
+        {"graduation-cap", "Tổng gia sư", "#D3F4E3", "#F2FBF7"},
+        {"book-open", "Lớp học đang diễn ra", "#E8EBFD", "#F2F4FF"}};
     for (const Tile& t : tiles) {
         auto* c = new QFrame;
         c->setObjectName("miniStat");
@@ -905,7 +1081,8 @@ QFrame* welcomeStrip(QVector<QLabel*>& out) {
         v->setSpacing(4);
         auto* top = new QHBoxLayout;
         top->setSpacing(8);
-        auto* ic = new QLabel(QString::fromUtf8(t.icon), c);
+        auto* ic = new QLabel(c);
+        setLucide(ic, QString::fromUtf8(t.icon), QColor("#2458E6"), 18);
         ic->setAlignment(Qt::AlignCenter);
         ic->setFixedSize(32, 32);
         ic->setStyleSheet(QString("background:%1; border-radius:14px; font-size:13px;").arg(QString(t.iconBg)));
@@ -1056,7 +1233,7 @@ protected:
         struct Node { int x, y; QString symbol; QColor col; };
         Node nodes[] = {
             {30, 24, QString::fromUtf8("∑"), QColor("#2458E6")},
-            {70, 18, QString::fromUtf8("🎓"), QColor("#2F8CFF")},
+            {70, 18, QString(), QColor("#2F8CFF")},
             {110, 26, QString::fromUtf8("∫"), QColor("#2458E6")},
             {45, 48, QString::fromUtf8("π"), QColor("#7F8BB0")},
             {95, 48, QString::fromUtf8("√"), QColor("#2458E6")}
@@ -1081,7 +1258,11 @@ protected:
             f.setPointSize(8);
             f.setBold(true);
             p.setFont(f);
-            p.drawText(QRect(n.x - 10, n.y - 10, 20, 20), Qt::AlignCenter, n.symbol);
+            if (n.symbol.isEmpty()) {
+                p.drawPixmap(QRect(n.x - 9, n.y - 9, 18, 18), lucidePixmap("graduation-cap", n.col, 18));
+            } else {
+                p.drawText(QRect(n.x - 10, n.y - 10, 20, 20), Qt::AlignCenter, n.symbol);
+            }
         }
     }
 };
@@ -1181,7 +1362,8 @@ QFrame* createSearchPanel(const QVector<QPair<QString, QWidget*>>& fields,
     panel->layoutFields(panel->width());
     auto* actions = new QHBoxLayout;
     actions->addStretch();
-    auto* findButton = new QPushButton(QString::fromUtf8("🔍  Tìm kiếm"), panel);
+    auto* findButton = new QPushButton(QString::fromUtf8("Tìm kiếm"), panel);
+    setLucide(findButton, "search", QColor("#FFFFFF"));
     findButton->setObjectName("managementSearchButton");
     findButton->setFixedSize(158, 48);
     findButton->setCursor(Qt::PointingHandCursor);
@@ -1300,12 +1482,7 @@ QWidget* header(QWidget* parent) {
     notifBtn->setStyleSheet(
         "QPushButton { background:transparent; border:none; border-radius:6px; } "
         "QPushButton:hover { background:#EEF2FC; }");
-    auto* notifLayout = new QHBoxLayout(notifBtn);
-    notifLayout->setContentsMargins(0, 0, 0, 0);
-    auto* bellIcon = new QLabel(QString::fromUtf8("🔔"), notifBtn);
-    bellIcon->setAlignment(Qt::AlignCenter);
-    bellIcon->setStyleSheet("font-size:16px; color:#4A587F; background:transparent;");
-    notifLayout->addWidget(bellIcon);
+    setLucide(notifBtn, "bell", QColor("#4A587F"), 20);
 
     auto* redDot = new QLabel(QString("3"), notifBtn);
     redDot->setFixedSize(15, 15);
@@ -1337,7 +1514,8 @@ QWidget* header(QWidget* parent) {
     textBlock->addWidget(statusLabel);
     al->addLayout(textBlock);
 
-    auto* avatar = new QLabel(QString::fromUtf8("👤"), account);
+    auto* avatar = new QLabel(account);
+    setLucide(avatar, "user-round", QColor("#FFFFFF"), 18);
     avatar->setAlignment(Qt::AlignCenter);
     avatar->setFixedSize(34, 34);
     avatar->setStyleSheet(
@@ -1350,7 +1528,7 @@ QWidget* header(QWidget* parent) {
 
 QFrame* makeMetricCardWithLabel(const QString& titleText, QLabel*& valLabelOut,
                                const QString& initialVal, const QString& trendVal,
-                               const QString& trendText, const QString& iconEmoji,
+                               const QString& trendText, const QString& iconName,
                                const QString& iconBg, const QString& iconFg,
                                bool isTrendPositive = true) {
     auto* f = card();
@@ -1363,8 +1541,8 @@ QFrame* makeMetricCardWithLabel(const QString& titleText, QLabel*& valLabelOut,
     top->addWidget(label(titleText, 13, false, TEXT_MUTED));
     top->addStretch();
 
-    auto* icon = new QLabel(iconEmoji, f);
-    icon->setAlignment(Qt::AlignCenter);
+    auto* icon = new QLabel(f);
+    setLucide(icon, iconName, QColor(iconFg), 20);
     icon->setFixedSize(40, 40);
     icon->setStyleSheet(QString(
         "background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #FFFFFF,stop:1 %1); border:1px solid #FFFFFF; color:%2; border-radius:12px; font-size:16px;")
@@ -1712,7 +1890,8 @@ QWidget* MainWindow::createSidebar() {
     bl->setContentsMargins(10, 8, 10, 8);
     bl->setSpacing(10);
 
-    auto* logoIcon = new QLabel(QString::fromUtf8("🎓"), brandWidget);
+    auto* logoIcon = new QLabel(brandWidget);
+    setLucide(logoIcon, "graduation-cap", QColor("#1E4FD0"), 22);
     logoIcon->setAlignment(Qt::AlignCenter);
     logoIcon->setFixedSize(44, 44);
     logoIcon->setStyleSheet("background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #FFFFFF,stop:1 #CFE0FF); "
@@ -1746,13 +1925,13 @@ QWidget* MainWindow::createSidebar() {
 
     struct NavItem { QString icon; QString text; QString section; };
     const QVector<NavItem> items = {
-        {QString::fromUtf8("⊞"), QString::fromUtf8("Tổng quan"), QString::fromUtf8("DASHBOARD")},
-        {QString::fromUtf8("👥"), QString::fromUtf8("Học sinh"), QString::fromUtf8("NGHIỆP VỤ")},
-        {QString::fromUtf8("👨‍🏫"), QString::fromUtf8("Gia sư"), QString()},
-        {QString::fromUtf8("👤⁺"), QString::fromUtf8("Tìm gia sư"), QString()},
-        {QString::fromUtf8("📖"), QString::fromUtf8("Lớp học"), QString()},
-        {QString::fromUtf8("🧾"), QString::fromUtf8("Hợp đồng"), QString()},
-        {QString::fromUtf8("📊"), QString::fromUtf8("Thống kê"), QString::fromUtf8("BÁO CÁO")}
+        {QString::fromUtf8("layout-dashboard"), QString::fromUtf8("Tổng quan"), QString::fromUtf8("DASHBOARD")},
+        {QString::fromUtf8("users"), QString::fromUtf8("Học sinh"), QString::fromUtf8("NGHIỆP VỤ")},
+        {QString::fromUtf8("graduation-cap"), QString::fromUtf8("Gia sư"), QString()},
+        {QString::fromUtf8("search"), QString::fromUtf8("Tìm gia sư"), QString()},
+        {QString::fromUtf8("book-open"), QString::fromUtf8("Lớp học"), QString()},
+        {QString::fromUtf8("file-text"), QString::fromUtf8("Hợp đồng"), QString()},
+        {QString::fromUtf8("chart-column"), QString::fromUtf8("Thống kê"), QString::fromUtf8("BÁO CÁO")}
     };
 
     for (int i = 0; i < items.size(); ++i) {
@@ -1762,7 +1941,8 @@ QWidget* MainWindow::createSidebar() {
                                "background:transparent; padding:10px 0 4px 6px;");
             l->addWidget(sec);
         }
-        auto* b = new QPushButton(QString("  %1   %2").arg(items[i].icon, items[i].text), panel);
+        auto* b = new QPushButton("   " + items[i].text, panel);
+        setLucide(b, items[i].icon, QColor("#E6EEFF"), 18);
         b->setCheckable(true);
         b->setFixedHeight(42);
         b->setCursor(Qt::PointingHandCursor);
@@ -1814,7 +1994,8 @@ QWidget* MainWindow::createSidebar() {
     pl->setContentsMargins(6, 6, 6, 6);
     pl->setSpacing(10);
 
-    auto* pa = new QLabel(QString::fromUtf8("👤"), profile);
+    auto* pa = new QLabel(profile);
+    setLucide(pa, "user-round", QColor("#FFFFFF"), 18);
     pa->setAlignment(Qt::AlignCenter);
     pa->setFixedSize(36, 36);
     pa->setStyleSheet(QString("background:%1; color:%2; border-radius:18px; font-size:16px;")
@@ -1835,7 +2016,8 @@ QWidget* MainWindow::createSidebar() {
     l->addWidget(profile);
 
     // Nút đăng xuất: quay về màn hình đăng nhập
-    auto* logoutBtn = new QPushButton(QString::fromUtf8("⏻   Đăng xuất"), panel);
+    auto* logoutBtn = new QPushButton(QString::fromUtf8("Đăng xuất"), panel);
+    setLucide(logoutBtn, "log-out", QColor("#0A2E9E"), 18);
     logoutBtn->setFixedHeight(44);
     logoutBtn->setCursor(Qt::PointingHandCursor);
     logoutBtn->setStyleSheet(
@@ -1892,10 +2074,14 @@ QWidget* MainWindow::createDashboardPage() {
 
     auto* actions = new QHBoxLayout;
     actions->setSpacing(10);
-    auto* btnAddStudent = button(QString::fromUtf8("👤⁺  Thêm học sinh"), true);
-    auto* btnAddTutor = blueButton(QString::fromUtf8("👨‍🏫⁺  Thêm gia sư"));
-    auto* btnFindTutor = button(QString::fromUtf8("🔍  Tìm gia sư"), false);
-    auto* btnCreateClass = button(QString::fromUtf8("📖  Tạo lớp học"), false);
+    auto* btnAddStudent = button(QString::fromUtf8("Thêm học sinh"), true);
+    auto* btnAddTutor = blueButton(QString::fromUtf8("Thêm gia sư"));
+    auto* btnFindTutor = button(QString::fromUtf8("Tìm gia sư"), false);
+    auto* btnCreateClass = button(QString::fromUtf8("Tạo lớp học"), false);
+    setLucide(btnAddStudent, "user-round-plus", QColor("#FFFFFF"));
+    setLucide(btnAddTutor, "graduation-cap", QColor("#FFFFFF"));
+    setLucide(btnFindTutor, "search", QColor("#2F4BB8"));
+    setLucide(btnCreateClass, "book-plus", QColor("#2F4BB8"));
 
     actions->addWidget(btnAddStudent);
     actions->addWidget(btnAddTutor);
@@ -1913,10 +2099,10 @@ QWidget* MainWindow::createDashboardPage() {
     // Grid of 4 Metric Cards
     auto* metrics = new QHBoxLayout;
     metrics->setSpacing(14);
-    metrics->addWidget(makeMetricCardWithLabel(QString::fromUtf8("Tổng học sinh"), dashTotalStudentsLabel, "0", "", QString::fromUtf8(" theo dữ liệu"), QString::fromUtf8("👥"), "#EEF2FC", "#4A587F", true), 1);
-    metrics->addWidget(makeMetricCardWithLabel(QString::fromUtf8("Tổng gia sư"), dashTotalTutorsLabel, "0", "", QString::fromUtf8(" theo dữ liệu"), QString::fromUtf8("🎓"), "#E6EEFF", "#2458E6", true), 1);
-    metrics->addWidget(makeMetricCardWithLabel(QString::fromUtf8("Lớp đang hoạt động"), dashActiveClassesLabel, "0", "Thời gian thực", QString::fromUtf8(" hệ thống"), QString::fromUtf8("📥"), "#EEF2FC", "#4A587F", true), 1);
-    metrics->addWidget(makeMetricCardWithLabel(QString::fromUtf8("Tỷ lệ ghép thành công"), dashMatchRateLabel, "0%", "Tự động", QString::fromUtf8(" từ dữ liệu"), QString::fromUtf8("🤝"), "#E6EEFF", "#2458E6", true), 1);
+    metrics->addWidget(makeMetricCardWithLabel(QString::fromUtf8("Tổng học sinh"), dashTotalStudentsLabel, "0", "", QString::fromUtf8(" theo dữ liệu"), QString::fromUtf8("users"), "#EEF2FC", "#4A587F", true), 1);
+    metrics->addWidget(makeMetricCardWithLabel(QString::fromUtf8("Tổng gia sư"), dashTotalTutorsLabel, "0", "", QString::fromUtf8(" theo dữ liệu"), QString::fromUtf8("graduation-cap"), "#E6EEFF", "#2458E6", true), 1);
+    metrics->addWidget(makeMetricCardWithLabel(QString::fromUtf8("Lớp đang hoạt động"), dashActiveClassesLabel, "0", "Thời gian thực", QString::fromUtf8(" hệ thống"), QString::fromUtf8("inbox"), "#EEF2FC", "#4A587F", true), 1);
+    metrics->addWidget(makeMetricCardWithLabel(QString::fromUtf8("Tỷ lệ ghép thành công"), dashMatchRateLabel, "0%", "Tự động", QString::fromUtf8(" từ dữ liệu"), QString::fromUtf8("handshake"), "#E6EEFF", "#2458E6", true), 1);
     l->addLayout(metrics);
 
     // Lower Section: Two Columns
@@ -2035,27 +2221,6 @@ QWidget* MainWindow::createDashboardPage() {
     rcLayout->addWidget(dashboardRecentTable);
     rightCol->addWidget(recentCard);
 
-    // Banner: Chương trình đào tạo mới
-    auto* bannerCard = card();
-    auto* bcLayout = new QHBoxLayout(bannerCard);
-    bcLayout->setContentsMargins(20, 16, 20, 16);
-    bcLayout->setSpacing(16);
-
-    auto* bannerTextCol = new QVBoxLayout;
-    bannerTextCol->setContentsMargins(0, 0, 0, 0);
-    bannerTextCol->setSpacing(4);
-    bannerTextCol->addWidget(label(QString::fromUtf8("Chương trình đào tạo mới"), 14, true, TEXT_MAIN));
-    auto* bannerDesc = label(
-        QString::fromUtf8("Hệ thống tự động đồng bộ và lưu trữ dữ liệu thời gian thực giữa giao diện và các tệp văn bản. "
-                          "Mọi thay đổi trên giao diện đều được cập nhật bền vững vào cơ sở dữ liệu."), 12, false, TEXT_MUTED);
-    bannerDesc->setWordWrap(true);
-    bannerTextCol->addWidget(bannerDesc);
-    bcLayout->addLayout(bannerTextCol, 1);
-
-    auto* illustration = new BannerIllustration(bannerCard);
-    bcLayout->addWidget(illustration, 0, Qt::AlignVCenter);
-
-    rightCol->addWidget(bannerCard);
     rightCol->addStretch();
     body->addLayout(rightCol, 1);
 
@@ -2088,7 +2253,8 @@ void MainWindow::populateDashboardRecentTable() {
         QString tName = t ? QString::fromStdString(t->getFullName()) : (c->getTutorID().empty() ? QString::fromUtf8("Chưa có") : QString::fromStdString(c->getTutorID()));
         dashboardRecentTable->setCellWidget(i, 2, label(tName, 12, false, TEXT_SUBTLE));
 
-        dashboardRecentTable->setCellWidget(i, 3, label(QString::fromStdString(c->getSubject()), 12, false, TEXT_MAIN));
+        dashboardRecentTable->setCellWidget(i, 3, label((GradeUtils::fromTitle(c->getSubject()).empty() && !c->getGrade().empty()
+            ? QString::fromStdString(c->getGrade() + " - " + c->getSubject()) : QString::fromStdString(c->getSubject())), 12, false, TEXT_MAIN));
 
         QString st = QString::fromStdString(c->getStatus());
         QString bg = st == "Đang học" ? GREEN_BG : (st == "Chờ xếp lịch" ? GRAY_PILL_BG : RED_BG);
@@ -2130,7 +2296,6 @@ QWidget* MainWindow::createStudentPage() {
     l->setContentsMargins(28, 22, 28, 24);
     l->setSpacing(16);
 
-    l->addWidget(welcomeStrip(welcomeLabels));
     auto* topCard = new QFrame(content);
     applyBanner(topCard, "#4AA8FF", "#7C8CF0");
     auto* topLayout = new QHBoxLayout(topCard);
@@ -2256,7 +2421,7 @@ void MainWindow::populateStudentTable() {
             QString abg, afg;
             avatarPalette(toQ(s->getFullName()), abg, afg);
             studentTable->setCellWidget(row, 1, userAvatarItem(initial, toQ(s->getFullName()), abg, afg,
-                                                               QString::fromUtf8("📞  ") + toQ(s->getPhone())));
+                                                               toQ(s->getPhone())));
         }
 
         {
@@ -2296,18 +2461,21 @@ void MainWindow::populateStudentTable() {
         actL->setContentsMargins(4, 2, 4, 2);
         actL->setSpacing(4);
 
-        auto* btnView = new QPushButton(QString::fromUtf8("👁"), actW);
-        btnView->setToolTip(QString::fromUtf8("Xem chi tiết"));
+        auto* btnView = new QPushButton(actW);
+        setLucide(btnView, "eye", QColor("#2F8CFF"), 18);
+        UiFeedback::describeAction(btnView, QString::fromUtf8("Xem chi tiết"));
         btnView->setFixedSize(32, 32);
         btnView->setStyleSheet("QPushButton { background:#E6EEFF; border:none; border-radius:16px; color:#2F8CFF; font-size:12px; } QPushButton:hover { background:#E1E8F8; }");
 
-        auto* btnEdit = new QPushButton(QString::fromUtf8("✎"), actW);
-        btnEdit->setToolTip(QString::fromUtf8("Chỉnh sửa"));
+        auto* btnEdit = new QPushButton(actW);
+        setLucide(btnEdit, "pencil", QColor("#2458E6"), 18);
+        UiFeedback::describeAction(btnEdit, QString::fromUtf8("Chỉnh sửa"));
         btnEdit->setFixedSize(32, 32);
         btnEdit->setStyleSheet("QPushButton { background:#F3F6FF; border:none; border-radius:16px; color:#2458E6; font-size:12px; } QPushButton:hover { background:#E6EEFF; }");
 
-        auto* btnDel = new QPushButton(QString::fromUtf8("🗑"), actW);
-        btnDel->setToolTip(QString::fromUtf8("Xóa"));
+        auto* btnDel = new QPushButton(actW);
+        setLucide(btnDel, "trash-2", QColor("#D64545"), 18);
+        UiFeedback::describeAction(btnDel, QString::fromUtf8("Xóa"));
         btnDel->setFixedSize(32, 32);
         btnDel->setStyleSheet("QPushButton { background:#FEF2F2; border:none; border-radius:16px; color:#D64545; font-size:12px; } QPushButton:hover { background:#FEE2E2; }");
 
@@ -2347,7 +2515,6 @@ QWidget* MainWindow::createTutorPage() {
     l->setContentsMargins(28, 22, 28, 24);
     l->setSpacing(16);
 
-    l->addWidget(welcomeStrip(welcomeLabels));
     auto* topCard = new QFrame(content);
     applyBanner(topCard, "#6572E3", "#DB2777");
     auto* topLayout = new QHBoxLayout(topCard);
@@ -2361,7 +2528,8 @@ QWidget* MainWindow::createTutorPage() {
     tCol->addWidget(pageDesc);
     topLayout->addLayout(tCol, 1);
 
-    auto* btnAddTutor = blueButton(QString::fromUtf8("👨‍🏫⁺  Thêm gia sư"), topCard);
+    auto* btnAddTutor = blueButton(QString::fromUtf8("Thêm gia sư"), topCard);
+    setLucide(btnAddTutor, "graduation-cap", QColor("#FFFFFF"));
     connect(btnAddTutor, &QPushButton::clicked, this, &MainWindow::onAddTutor);
     styleBannerButton(btnAddTutor);
     topLayout->addWidget(btnAddTutor);
@@ -2479,13 +2647,13 @@ void MainWindow::populateTutorTable() {
             QString abg, afg;
             avatarPalette(toQ(t->getFullName()), abg, afg);
             tutorTable->setCellWidget(row, 1, userAvatarItem(initialsOf(toQ(t->getFullName())), toQ(t->getFullName()),
-                                                             abg, afg, QString::fromUtf8("📞  ") + toQ(t->getPhone())));
+                                                             abg, afg, toQ(t->getPhone())));
         }
         {
             QStringList subs;
             Vector<string>& tv = t->getSubjects();
             for (size_t k = 0; k < tv.size(); ++k) if (!tv[k].empty()) subs << toQ(tv[k]);
-            tutorTable->setCellWidget(row, 2, subjectPills(subs));
+            tutorTable->setCellWidget(row, 2, subjectPills(subs, QString::fromUtf8("Khối: ") + gradeText(*t)));
         }
         tutorTable->setCellWidget(row, 3, label(QString::number(t->getYearsOfExperience()) + QString::fromUtf8(" năm"), 12, false, TEXT_MUTED));
         tutorTable->setCellWidget(row, 4, label(QString::fromStdString(t->getRatePerHour()) + QString::fromUtf8("đ/giờ"), 12, true, BLUE));
@@ -2502,18 +2670,21 @@ void MainWindow::populateTutorTable() {
         actL->setContentsMargins(4, 2, 4, 2);
         actL->setSpacing(4);
 
-        auto* btnView = new QPushButton(QString::fromUtf8("👁"), actW);
-        btnView->setToolTip(QString::fromUtf8("Xem chi tiết"));
+        auto* btnView = new QPushButton(actW);
+        setLucide(btnView, "eye", QColor("#2F8CFF"), 18);
+        UiFeedback::describeAction(btnView, QString::fromUtf8("Xem chi tiết"));
         btnView->setFixedSize(32, 32);
         btnView->setStyleSheet("QPushButton { background:#E6EEFF; border:none; border-radius:16px; color:#2F8CFF; font-size:12px; } QPushButton:hover { background:#E1E8F8; }");
 
-        auto* btnEdit = new QPushButton(QString::fromUtf8("✎"), actW);
-        btnEdit->setToolTip(QString::fromUtf8("Chỉnh sửa"));
+        auto* btnEdit = new QPushButton(actW);
+        setLucide(btnEdit, "pencil", QColor("#2458E6"), 18);
+        UiFeedback::describeAction(btnEdit, QString::fromUtf8("Chỉnh sửa"));
         btnEdit->setFixedSize(32, 32);
         btnEdit->setStyleSheet("QPushButton { background:#F3F6FF; border:none; border-radius:16px; color:#2458E6; font-size:12px; } QPushButton:hover { background:#E6EEFF; }");
 
-        auto* btnDel = new QPushButton(QString::fromUtf8("🗑"), actW);
-        btnDel->setToolTip(QString::fromUtf8("Xóa"));
+        auto* btnDel = new QPushButton(actW);
+        setLucide(btnDel, "trash-2", QColor("#D64545"), 18);
+        UiFeedback::describeAction(btnDel, QString::fromUtf8("Xóa"));
         btnDel->setFixedSize(32, 32);
         btnDel->setStyleSheet("QPushButton { background:#FEF2F2; border:none; border-radius:16px; color:#D64545; font-size:12px; } QPushButton:hover { background:#FEE2E2; }");
 
@@ -2521,6 +2692,8 @@ void MainWindow::populateTutorTable() {
         btnAvailability->setToolTip(t->getIsAvailable()
             ? QString::fromUtf8("Tạm dừng nhận học sinh mới")
             : QString::fromUtf8("Mở lại nhận học sinh"));
+        btnAvailability->setAccessibleName(btnAvailability->toolTip());
+        btnAvailability->setCursor(Qt::PointingHandCursor);
         btnAvailability->setFixedSize(32, 32);
         btnAvailability->setStyleSheet("QPushButton { background:#E6F8F2;border:none;"
             "border-radius:16px;color:#008B70;font-size:14px; }"
@@ -2542,6 +2715,9 @@ void MainWindow::populateTutorTable() {
             currentMatchedStudent=nullptr;
             currentMatchedTutor=nullptr;
             refreshAll();
+            UiFeedback::notify(this, proposed.getIsAvailable()
+                ? QString::fromUtf8("Gia sư đã sẵn sàng nhận lớp.")
+                : QString::fromUtf8("Gia sư đã tạm dừng nhận lớp."));
         });
         connect(btnView, &QPushButton::clicked, this, [this, t]() { onViewTutor(t); });
         connect(btnEdit, &QPushButton::clicked, this, [this, t]() { onEditTutor(t); });
@@ -2590,7 +2766,7 @@ QWidget* MainWindow::createMatchingPage() {
     scLayout->setSpacing(10);
 
     auto* scHead = new QHBoxLayout;
-    auto* scTitle = label(QString::fromUtf8("👤  BƯỚC 1: CHỌN HỌC SINH"), 12, true, TEXT_MAIN);
+    auto* scTitle = lucideHeading("user-round", QString::fromUtf8("BƯỚC 1: CHỌN HỌC SINH"), 12, TEXT_MAIN);
     scHead->addWidget(scTitle);
     scHead->addStretch();
     scLayout->addLayout(scHead);
@@ -2603,19 +2779,27 @@ QWidget* MainWindow::createMatchingPage() {
         "QComboBox::drop-down { border:none; width:28px; }");
     connect(matchStudentCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &MainWindow::updateMatchingStudentReqs);
     scLayout->addWidget(matchStudentCombo);
-    scLayout->addWidget(label(QString::fromUtf8("Môn cần tìm gia sư:"), 11, true, TEXT_MUTED));
-    matchSubjectCombo = new QComboBox(studentCard);
-    matchSubjectCombo->setFixedHeight(38);
-    matchSubjectCombo->setStyleSheet(matchStudentCombo->styleSheet());
-    connect(matchSubjectCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-            [this](int) {
+    scLayout->addWidget(label(QString::fromUtf8("Môn cần tìm (chọn một hoặc nhiều):"), 11, true, TEXT_MUTED));
+    matchSubjectList = new QListWidget(studentCard);
+    matchSubjectList->setObjectName("matchSubjectList");
+    matchSubjectList->setMinimumHeight(72);
+    matchSubjectList->setMaximumHeight(112);
+    matchSubjectList->setStyleSheet(
+        "QListWidget { background:#F6F8FF; border:1px solid #CBD5F0; border-radius:8px; "
+        "padding:4px; color:#0F1E4A; } QListWidget::item { padding:5px 8px; }");
+    connect(matchSubjectList, &QListWidget::itemChanged, this,
+            [this](QListWidgetItem*) {
         clearMatchingCandidates();
-        if (matchReqSubject && matchSubjectCombo)
-            matchReqSubject->setText(matchSubjectCombo->currentData().toString().isEmpty()
-                ? matchSubjectCombo->currentText()
-                : matchSubjectCombo->currentData().toString());
+        if (matchReqSubject && matchSubjectList) {
+            const Vector<string> subjects = selectedMatchSubjects();
+            QStringList names;
+            for (size_t i = 0; i < subjects.size(); ++i)
+                names.push_back(QString::fromStdString(subjects[i]));
+            matchReqSubject->setText(names.isEmpty()
+                ? QString::fromUtf8("Chưa chọn môn") : names.join(", "));
+        }
     });
-    scLayout->addWidget(matchSubjectCombo);
+    scLayout->addWidget(matchSubjectList);
 
     reqRow->addWidget(studentCard);
 
@@ -2625,7 +2809,7 @@ QWidget* MainWindow::createMatchingPage() {
     rcLayout->setContentsMargins(18, 16, 18, 16);
     rcLayout->setSpacing(10);
 
-    rcLayout->addWidget(label(QString::fromUtf8("📋  YÊU CẦU CỦA HỌC SINH"), 12, true, TEXT_MAIN));
+    rcLayout->addWidget(lucideHeading("clipboard-list", QString::fromUtf8("YÊU CẦU CỦA HỌC SINH"), 12, TEXT_MAIN));
 
     auto* tilesRow = new QHBoxLayout;
     tilesRow->setSpacing(10);
@@ -2653,7 +2837,8 @@ QWidget* MainWindow::createMatchingPage() {
     t2l->setContentsMargins(12, 10, 12, 10);
     t2l->addWidget(label(QString::fromUtf8("KHU VỰC"), 10, true, TEXT_MUTED));
     auto* t2v = new QHBoxLayout;
-    auto* pin = new QLabel(QString::fromUtf8("📍"), t2);
+    auto* pin = new QLabel(t2);
+    setLucide(pin, "map-pin", QColor("#D64545"), 16);
     pin->setStyleSheet("color:#D64545; font-size:12px;");
     matchReqArea = label(QString::fromUtf8("Hải Châu"), 13, true, TEXT_MAIN);
     t2v->addWidget(pin);
@@ -2702,7 +2887,8 @@ QWidget* MainWindow::createMatchingPage() {
     l->addLayout(reqRow);
 
     // Center Action Button
-    auto* findBtn = new QPushButton(QString::fromUtf8("↺   TÌM GIA SƯ PHÙ HỢP"), content);
+    auto* findBtn = new QPushButton(QString::fromUtf8("TÌM GIA SƯ PHÙ HỢP"), content);
+    setLucide(findBtn, "search", QColor("#FFFFFF"));
     findBtn->setFixedSize(250, 44);
     findBtn->setCursor(Qt::PointingHandCursor);
     findBtn->setStyleSheet(
@@ -2713,21 +2899,22 @@ QWidget* MainWindow::createMatchingPage() {
 
     // Matching Results Section Header
     auto* resHeader = new QHBoxLayout;
-    resHeader->addWidget(label(QString::fromUtf8("💫  Kết Quả Matching"), 16, true, TEXT_MAIN));
+    resHeader->addWidget(lucideHeading("sparkles", QString::fromUtf8("Kết Quả Matching"), 16, TEXT_MAIN));
     resHeader->addStretch();
-    resHeader->addWidget(pillBadge(QString::fromUtf8("Đề xuất tối ưu theo thuật toán PBL2"), "#EEF2FC", "#7F8BB0"));
     l->addLayout(resHeader);
 
-    // All eligible candidates are shown in descending score order. The table
-    // intentionally cannot be re-sorted: the displayed rank is always reliable.
+    // Eligible candidates and one-constraint near-matches are ranked separately.
+    // The table cannot be re-sorted so the displayed ranks remain reliable.
     matchCandidatesSummary = label(QString::fromUtf8("Chọn học sinh, môn học và nhấn Tìm gia sư để xem danh sách."),
                                    12, false, TEXT_MUTED);
+    matchCandidatesSummary->setWordWrap(true);
     l->addWidget(matchCandidatesSummary);
     matchCandidatesTable = new QTableWidget(content);
     matchCandidatesTable->setObjectName("matchCandidatesTable");
-    matchCandidatesTable->setColumnCount(6);
+    matchCandidatesTable->setColumnCount(8);
     matchCandidatesTable->setHorizontalHeaderLabels({
         QString::fromUtf8("Hạng"), QString::fromUtf8("Gia sư"),
+        QString::fromUtf8("Trạng thái"), QString::fromUtf8("Lý do"),
         QString::fromUtf8("Điểm /100"), QString::fromUtf8("Học phí/giờ"),
         QString::fromUtf8("Kinh nghiệm"), QString::fromUtf8("Khu vực dạy")});
     matchCandidatesTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -2741,7 +2928,8 @@ QWidget* MainWindow::createMatchingPage() {
     matchCandidatesTable->verticalHeader()->setDefaultSectionSize(42);
     matchCandidatesTable->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     matchCandidatesTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
-    matchCandidatesTable->horizontalHeader()->setSectionResizeMode(5, QHeaderView::Stretch);
+    matchCandidatesTable->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
+    matchCandidatesTable->horizontalHeader()->setSectionResizeMode(7, QHeaderView::Stretch);
     matchCandidatesTable->setStyleSheet(
         "QTableWidget { background:#FFFFFF; alternate-background-color:#F5F8FF; "
         "border:1px solid #DBE5F7; border-radius:9px; color:#172554; } "
@@ -2769,11 +2957,12 @@ QWidget* MainWindow::createMatchingPage() {
 
     candidateRankBadge = new QLabel(QString::fromUtf8("CHƯA CHỌN"), candidateCard);
     candidateRankBadge->setAlignment(Qt::AlignCenter);
-    candidateRankBadge->setMinimumSize(86, 26);
+    candidateRankBadge->setMinimumSize(112, 26);
     candidateRankBadge->setStyleSheet("background:#EAB308; color:#0F1E4A; font-size:11px; font-weight:800; border-radius:4px; padding:0 8px;");
-    candLayout->addWidget(candidateRankBadge, 0, Qt::AlignLeft);
+    candLayout->addWidget(candidateRankBadge, 0, Qt::AlignHCenter);
 
-    auto* tutorPhoto = new QLabel(QString::fromUtf8("👨‍🏫"), candidateCard);
+    auto* tutorPhoto = new QLabel(candidateCard);
+    setLucide(tutorPhoto, "graduation-cap", QColor("#2458E6"), 44);
     tutorPhoto->setAlignment(Qt::AlignCenter);
     tutorPhoto->setFixedSize(90, 90);
     tutorPhoto->setStyleSheet(
@@ -2791,10 +2980,18 @@ QWidget* MainWindow::createMatchingPage() {
     candidateName->setStyleSheet("color:#0F1E4A; font-size:18px; font-weight:800; background:transparent;");
     candLayout->addWidget(candidateName);
 
-    candidateDegree = new QLabel(QString::fromUtf8("🎓 Đang chờ tìm kiếm"), candidateCard);
+    auto* degreeRow = new QHBoxLayout;
+    degreeRow->setSpacing(6);
+    degreeRow->addStretch();
+    auto* degreeIcon = new QLabel(candidateCard);
+    setLucide(degreeIcon, "graduation-cap", QColor("#2458E6"), 16);
+    degreeRow->addWidget(degreeIcon);
+    candidateDegree = new QLabel(QString::fromUtf8("Đang chờ tìm kiếm"), candidateCard);
     candidateDegree->setAlignment(Qt::AlignCenter);
     candidateDegree->setStyleSheet("color:#2458E6; font-size:12px; font-weight:500; background:transparent;");
-    candLayout->addWidget(candidateDegree);
+    degreeRow->addWidget(candidateDegree);
+    degreeRow->addStretch();
+    candLayout->addLayout(degreeRow);
 
     candLayout->addSpacing(8);
 
@@ -2879,7 +3076,8 @@ QWidget* MainWindow::createMatchingPage() {
     wl->setSpacing(8);
 
     auto* whyTitle = new QHBoxLayout;
-    auto* bulb = new QLabel(QString::fromUtf8("💡"), candidateWhyContainer);
+    auto* bulb = new QLabel(candidateWhyContainer);
+    setLucide(bulb, "lightbulb", QColor("#2458E6"), 18);
     bulb->setStyleSheet("color:#2458E6; font-size:14px;");
     whyTitle->addWidget(bulb);
     whyTitle->addWidget(label(QString::fromUtf8("VÌ SAO GIA SƯ NÀY PHÙ HỢP?"), 11, true, BLUE));
@@ -2902,12 +3100,14 @@ QWidget* MainWindow::createMatchingPage() {
     auto* btnRow = new QHBoxLayout;
     btnRow->addStretch();
 
-    btnAcceptCandidate = new QPushButton(QString::fromUtf8("🤝  CHỌN GIA SƯ NÀY & TẠO LỚP"), matchRight);
+    btnAcceptCandidate = new QPushButton(QString::fromUtf8("CHỌN GIA SƯ NÀY & TẠO LỚP"), matchRight);
+    setLucide(btnAcceptCandidate, "handshake", QColor("#FFFFFF"));
     btnAcceptCandidate->setFixedHeight(40);
     btnAcceptCandidate->setCursor(Qt::PointingHandCursor);
     btnAcceptCandidate->setStyleSheet(
         "QPushButton { background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #1FC8FF,stop:1 #2F6BFF); color:#FFFFFF; border:none; border-radius:6px; "
-        "padding:0 24px; font-size:12px; font-weight:700; } QPushButton:hover { background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #12B4EE,stop:1 #2459F0); }");
+        "padding:0 24px; font-size:12px; font-weight:700; } QPushButton:hover { background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #12B4EE,stop:1 #2459F0); } "
+        "QPushButton:disabled { background:#CBD5EA; color:#7385A9; }");
     connect(btnAcceptCandidate, &QPushButton::clicked, this, &MainWindow::acceptCandidateMatch);
     btnAcceptCandidate->setEnabled(false);
     btnRow->addWidget(btnAcceptCandidate);
@@ -2926,23 +3126,37 @@ QWidget* MainWindow::createMatchingPage() {
 void MainWindow::updateMatchingStudentReqs(int studentIndex) {
     clearMatchingCandidates();
     if (studentIndex < 0 || studentIndex >= static_cast<int>(students.size())) {
-        if (matchSubjectCombo) matchSubjectCombo->clear();
+        if (matchSubjectList) matchSubjectList->clear();
         return;
     }
     Student* s = students[studentIndex];
-    if (matchSubjectCombo) {
-        matchSubjectCombo->blockSignals(true);
-        matchSubjectCombo->clear();
-        matchSubjectCombo->addItem(QString::fromUtf8("Tất cả môn đã đăng ký"), QString());
+    if (matchSubjectList) {
+        matchSubjectList->blockSignals(true);
+        matchSubjectList->clear();
+        // Chỉ đề xuất môn chưa có lớp hiệu lực. Học sinh vẫn giữ nguyên các môn đã đăng ký.
+        ClassService service(students, tutors, classes);
         Vector<string>& subjects = s->getNeedSubjects();
         for (size_t i = 0; i < subjects.size(); ++i) {
-            QString subject = QString::fromStdString(subjects[i]);
-            matchSubjectCombo->addItem(subject, subject);
+            const string& name = subjects[i];
+            if (!service.hasAssignedSubject(s->getPersonID(), name)) {
+                auto* item = new QListWidgetItem(QString::fromStdString(name + " - Khối " + s->getGrade()), matchSubjectList);
+                item->setData(Qt::UserRole, QString::fromStdString(name));
+                item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+                item->setCheckState(Qt::Unchecked);
+            }
         }
-        matchSubjectCombo->setCurrentIndex(0);
-        matchSubjectCombo->blockSignals(false);
+        if (matchSubjectList->count() == 0) {
+            const QString message = subjects.empty()
+                ? QString::fromUtf8("Học sinh chưa đăng ký môn học")
+                : QString::fromUtf8("Tất cả môn đã có lớp hiệu lực");
+            auto* item = new QListWidgetItem(message, matchSubjectList);
+            item->setFlags(Qt::NoItemFlags);
+        }
+        matchSubjectList->setEnabled(matchSubjectList->count() > 0 &&
+                                     matchSubjectList->item(0)->flags().testFlag(Qt::ItemIsEnabled));
+        matchSubjectList->blockSignals(false);
     }
-    if (matchReqSubject) matchReqSubject->setText(joinStrings(s->getNeedSubjects()));
+    if (matchReqSubject) matchReqSubject->setText(QString::fromUtf8("Chưa chọn môn"));
     if (matchReqGrade) matchReqGrade->setText(QString::fromStdString(s->getGrade()));
     if (matchReqArea) matchReqArea->setText(QString::fromStdString(s->getAddress()));
     if (matchReqBudget) matchReqBudget->setText(QString::fromStdString(s->getBudgetPerHour()) + QString::fromUtf8("đ/giờ"));
@@ -2962,10 +3176,22 @@ void MainWindow::updateMatchingStudentReqs(int studentIndex) {
     }
 }
 
+Vector<string> MainWindow::selectedMatchSubjects() const {
+    Vector<string> subjects;
+    if (!matchSubjectList) return subjects;
+    for (int i = 0; i < matchSubjectList->count(); ++i) {
+        const auto* item = matchSubjectList->item(i);
+        if (item->checkState() == Qt::Checked)
+            subjects.push_back(item->data(Qt::UserRole).toString().toStdString());
+    }
+    return subjects;
+}
+
 void MainWindow::clearMatchingCandidates() {
     currentMatchedStudent = nullptr;
     currentMatchedTutor = nullptr;
-    currentMatchedSubject.clear();
+    currentMatchedSelectable = false;
+    currentMatchedSubjects.clear();
     matchCandidateResults.clear();
     if (btnAcceptCandidate) btnAcceptCandidate->setEnabled(false);
     if (matchCandidatesTable) {
@@ -2980,7 +3206,7 @@ void MainWindow::clearMatchingCandidates() {
     if (candidateRankBadge) candidateRankBadge->setText(QString::fromUtf8("CHƯA CHỌN"));
     if (candidateName) candidateName->setText(QString::fromUtf8("Chưa chọn gia sư"));
     if (candidateId) candidateId->setText("--");
-    if (candidateDegree) candidateDegree->setText(QString::fromUtf8("🎓 Chọn gia sư ở danh sách phía trên"));
+    if (candidateDegree) candidateDegree->setText(QString::fromUtf8("Chọn gia sư ở danh sách phía trên"));
     if (candidateExp) candidateExp->setText("-");
     if (candidateArea) candidateArea->setText("-");
     if (candidateFee) candidateFee->setText("-");
@@ -3011,6 +3237,7 @@ void MainWindow::clearMatchingCandidates() {
 // Select ANY row, not only the best candidate. No class is created until confirmed.
 void MainWindow::selectMatchingCandidate(int row) {
     currentMatchedTutor = nullptr;
+    currentMatchedSelectable = false;
     if (btnAcceptCandidate) btnAcceptCandidate->setEnabled(false);
     if (!currentMatchedStudent || row < 0 ||
         static_cast<size_t>(row) >= matchCandidateResults.size()) return;
@@ -3018,16 +3245,23 @@ void MainWindow::selectMatchingCandidate(int row) {
     const MatchResult& candidate = matchCandidateResults[static_cast<size_t>(row)];
     if (!candidate.tutor) return;
     currentMatchedTutor = candidate.tutor;
-    if (btnAcceptCandidate) btnAcceptCandidate->setEnabled(true);
+    currentMatchedSelectable = true;
+    if (btnAcceptCandidate) {
+        btnAcceptCandidate->setEnabled(true);
+        btnAcceptCandidate->setToolTip(candidate.eligible ? QString() :
+            QString::fromUtf8("Có thể chọn; sẽ yêu cầu xác nhận gia sư đồng ý với các điều kiện chưa khớp: ") +
+            QString::fromStdString(candidate.rejectionReason));
+    }
 
-    if (candidateRankBadge) candidateRankBadge->setText(QString("TOP %1").arg(row + 1));
+    if (candidateRankBadge) candidateRankBadge->setText(candidate.eligible
+        ? QString::fromUtf8("PHÙ HỢP") : QString::fromUtf8("CẦN XÁC NHẬN"));
     if (candidateName) candidateName->setText(QString::fromStdString(currentMatchedTutor->getFullName()));
     if (candidateName) candidateName->setToolTip(
         QString::fromUtf8("Số điện thoại: %1")
             .arg(QString::fromStdString(currentMatchedTutor->getPhone())));
     if (candidateId) candidateId->setText(QString::fromStdString(currentMatchedTutor->getPersonID()));
     if (candidateDegree) candidateDegree->setText(
-        QString::fromUtf8("🎓 ") + QString::fromStdString(currentMatchedTutor->getUniversityOrDegree()));
+        QString::fromStdString(currentMatchedTutor->getUniversityOrDegree()) + QString::fromUtf8(" | Khối: ") + gradeText(*currentMatchedTutor));
 
     const int percent = min(100, max(0, static_cast<int>(candidate.totalScore + 0.5)));
     if (candidateDonutContainer) {
@@ -3081,60 +3315,77 @@ void MainWindow::runSmartMatching() {
     Student* student = students[matchStudentCombo->currentIndex()];
     ClassService service(students, tutors, classes);
     service.synchronize();
-    const string subject = matchSubjectCombo ? matchSubjectCombo->currentData().toString().toStdString() : "";
-    Vector<string>& registered = student->getNeedSubjects();
-    if (!subject.empty() && service.hasAssignedSubject(student->getPersonID(), subject)) {
-        QMessageBox::information(this, QString::fromUtf8("Môn đã được ghép"),
-            QString::fromUtf8("Học sinh đã có lớp hiệu lực cho môn %1. Chọn môn khác hoặc xử lý lớp hiện tại.")
-                .arg(QString::fromStdString(subject)));
+    const Vector<string> subjects = selectedMatchSubjects();
+    if (subjects.empty()) {
+        QMessageBox::warning(this, QString::fromUtf8("Chưa chọn môn học"),
+            QString::fromUtf8("Vui lòng chọn ít nhất một môn học."));
         return;
     }
-    if (subject.empty()) {
-        for (size_t i = 0; i < registered.size(); ++i) {
-            if (service.hasAssignedSubject(student->getPersonID(), registered[i])) {
-                QMessageBox::information(this, QString::fromUtf8("Đã ghép một phần môn học"),
-                    QString::fromUtf8("Học sinh đã được ghép ít nhất một môn. Vui lòng chọn riêng môn chưa ghép."));
-                return;
-            }
+    QStringList subjectNames;
+    for (size_t i = 0; i < subjects.size(); ++i) {
+        subjectNames.push_back(QString::fromStdString(subjects[i]));
+        if (service.hasAssignedSubject(student->getPersonID(), subjects[i])) {
+            QMessageBox::information(this, QString::fromUtf8("Môn đã được ghép"),
+                QString::fromUtf8("Học sinh đã có lớp hiệu lực cho môn %1. Hãy bỏ chọn môn này hoặc xử lý lớp hiện tại.")
+                    .arg(QString::fromStdString(subjects[i])));
+            return;
         }
     }
-
-    Student request = *student;
-    if (!subject.empty()) request.setNeedSubjects({subject});
-    const Vector<MatchResult> found = MatchingService::matchStudentsToTutors(request, tutors);
-    // The backend has already sorted the FULL eligible list by descending score.
-    // Keep only tutors without an existing active assignment to this student.
-    for (size_t i = 0; i < found.size(); ++i) {
-        if (!found[i].tutor || service.isAssignedTo(student->getPersonID(), found[i].tutor->getPersonID()))
-            continue;
-        const auto freeDays = service.availableSlots(*student, *found[i].tutor);
-        if (freeDays.empty()) continue;
-        // The existing rank included days already occupied by another class.
-        // Recalculate the schedule component from actually free days.
-        std::string freeDaysCsv;
-        for (size_t k = 0; k < freeDays.size(); ++k) {
-            if (k) freeDaysCsv += ",";
-            freeDaysCsv += freeDays[k];
+    // Tutors must teach every selected subject; other mismatches require consent.
+    MatchAnalysis analysis = MatchingService::analyzeForSubjects(*student, tutors, subjects);
+    size_t alreadyAssigned = 0;
+    auto addCandidate = [&](MatchResult result) {
+        if (!result.tutor) return;
+        if (service.isAssignedTo(student->getPersonID(), result.tutor->getPersonID())) {
+            ++alreadyAssigned;
+            return;
         }
-        MatchResult adjusted = found[i];
+
+        const auto freeDays = service.availableSlots(*student, *result.tutor);
+        std::string freeDaysCsv;
+        for (size_t i = 0; i < freeDays.size(); ++i) {
+            if (i) freeDaysCsv += ",";
+            freeDaysCsv += freeDays[i];
+        }
+        if (freeDays.empty()) {
+            if (result.scheduleAvailable) {
+                ++analysis.rejectedBySchedule;
+                result.scheduleAvailable = false;
+                result.eligible = false;
+                result.gradeOnlyMismatch = false;
+                const string reason = "Lịch rảnh đã bị các lớp hiện tại chiếm";
+                result.constraintFailures.push_back(reason);
+                result.rejectionReason += result.rejectionReason.empty() ? reason : "; " + reason;
+                result.reasons.push_back(reason);
+            }
+        } else if (result.eligible) {
+            bool replacedScheduleReason = false;
+            for (size_t i = 0; i < result.reasons.size(); ++i) {
+                if (result.reasons[i].rfind("Trùng ", 0) == 0 ||
+                    result.reasons[i].rfind("Còn ngày trống:", 0) == 0) {
+                    result.reasons[i] = "Còn ngày trống: " + freeDaysCsv;
+                    replacedScheduleReason = true;
+                }
+            }
+            if (!replacedScheduleReason)
+                result.reasons.push_back("Còn ngày trống: " + freeDaysCsv);
+        }
+
         const double newSchedule = MatchingService::calculateScheduleScore(
             student->getAvailableSchedule(), freeDaysCsv);
-        adjusted.totalScore = std::max(0.0, std::min(100.0,
-            adjusted.totalScore + (newSchedule - adjusted.scheduleScore) *
-                                  (0.85 + 0.15 * adjusted.subjectCoverage)));
-        adjusted.scheduleScore = newSchedule;
-        adjusted.totalScore = std::round(adjusted.totalScore * 10.0) / 10.0;
-        bool replacedScheduleReason = false;
-        for (size_t r = 0; r < adjusted.reasons.size(); ++r) {
-            if (adjusted.reasons[r].rfind("Trùng ", 0) == 0) {
-                adjusted.reasons[r] = "Còn ngày trống: " + freeDaysCsv;
-                replacedScheduleReason = true;
-            }
-        }
-        if (!replacedScheduleReason) adjusted.reasons.push_back("Còn ngày trống: " + freeDaysCsv);
-        matchCandidateResults.push_back(adjusted);
-    }
+        result.totalScore = std::max(0.0, std::min(100.0,
+            result.totalScore + (newSchedule - result.scheduleScore) *
+                                (0.85 + 0.15 * result.subjectCoverage)));
+        result.scheduleScore = newSchedule;
+        result.totalScore = std::round(result.totalScore * 10.0) / 10.0;
+        matchCandidateResults.push_back(result);
+    };
+    for (size_t i = 0; i < analysis.eligibleCandidates.size(); ++i)
+        addCandidate(analysis.eligibleCandidates[i]);
+    for (size_t i = 0; i < analysis.nearCandidates.size(); ++i)
+        addCandidate(analysis.nearCandidates[i]);
     mergeSort(matchCandidateResults, [](const MatchResult& a, const MatchResult& b) {
+        if (a.eligible != b.eligible) return a.eligible;
         if (a.totalScore != b.totalScore) return a.totalScore > b.totalScore;
         const auto rateA = TextUtils::toLongLong(a.tutor->getRatePerHour(), 0);
         const auto rateB = TextUtils::toLongLong(b.tutor->getRatePerHour(), 0);
@@ -3142,40 +3393,57 @@ void MainWindow::runSmartMatching() {
         return a.tutor->getPersonID() < b.tutor->getPersonID();
     });
 
-    if (matchCandidateResults.empty()) {
-        if (matchCandidatesSummary) matchCandidatesSummary->setText(
-            QString::fromUtf8("Không có gia sư đáp ứng môn học, ngày trống thực tế, học phí và sức chứa."));
-        QMessageBox::information(this, QString::fromUtf8("Kết quả tìm kiếm"),
-            QString::fromUtf8("Không tìm thấy gia sư phù hợp cho học sinh %1.")
-                .arg(QString::fromStdString(student->getFullName())));
-        return;
-    }
-
     currentMatchedStudent = student;
-    currentMatchedSubject = subject;
+    currentMatchedSubjects = subjects;
+    const size_t eligibleCount = static_cast<size_t>(std::count_if(
+        matchCandidateResults.begin(), matchCandidateResults.end(),
+        [](const MatchResult& result) { return result.eligible; }));
+    const size_t nearCount = matchCandidateResults.size() - eligibleCount;
     if (matchCandidatesSummary) matchCandidatesSummary->setText(
-        QString::fromUtf8("Tìm thấy %1 gia sư phù hợp, xếp từ cao xuống thấp. "
-                              "Điểm /100 là điểm xếp hạng, không phải xác suất thành công. Nhấn một dòng để chọn.")
-            .arg(static_cast<qulonglong>(matchCandidateResults.size())));
-    if (matchCandidatesTable) {
+        QString::fromUtf8("Môn %1: %2 phù hợp, %3 gần phù hợp. Bị loại do học phí: %4, "
+                          "lịch: %5, trạng thái: %6, sức chứa: %7; không dạy môn này: %8. "
+                          "Đã có lớp với học sinh: %9; ngoài khối: %10. Các lý do loại có thể chồng lấp. "
+                          "Ứng viên phải dạy đủ các môn đã chọn; các điều kiện khác cần được gia sư xác nhận nếu không khớp.")
+            .arg(subjectNames.join(", "))
+            .arg(static_cast<qulonglong>(eligibleCount))
+            .arg(static_cast<qulonglong>(nearCount))
+            .arg(static_cast<qulonglong>(analysis.rejectedByPrice))
+            .arg(static_cast<qulonglong>(analysis.rejectedBySchedule))
+            .arg(static_cast<qulonglong>(analysis.rejectedByAvailability))
+            .arg(static_cast<qulonglong>(analysis.rejectedByCapacity))
+            .arg(static_cast<qulonglong>(analysis.rejectedBySubject))
+            .arg(static_cast<qulonglong>(alreadyAssigned))
+            .arg(static_cast<qulonglong>(analysis.rejectedByGrade)));
+    if (matchCandidatesTable && !matchCandidateResults.empty()) {
         matchCandidatesTable->blockSignals(true);
         matchCandidatesTable->setRowCount(static_cast<int>(matchCandidateResults.size()));
+        size_t eligibleRank = 0;
+        size_t nearRank = 0;
         for (size_t i = 0; i < matchCandidateResults.size(); ++i) {
             const MatchResult& result = matchCandidateResults[i];
             Tutor* tutor = result.tutor;
+            const size_t rank = result.eligible ? ++eligibleRank : ++nearRank;
             const QString cells[] = {
-                QString("#%1").arg(static_cast<qulonglong>(i + 1)),
+                result.eligible
+                    ? QString("#%1").arg(static_cast<qulonglong>(rank))
+                    : QString("~%1").arg(static_cast<qulonglong>(rank)),
                 QString::fromStdString(tutor->getFullName()) + " (" +
                     QString::fromStdString(tutor->getPersonID()) + ")",
+                result.eligible ? QString::fromUtf8("Phù hợp")
+                                : QString::fromUtf8("Cần xác nhận"),
+                result.eligible ? QString::fromUtf8("—")
+                                : QString::fromStdString(result.rejectionReason),
                 QString("%1/100").arg(result.totalScore, 0, 'f', 1),
                 QString::fromStdString(tutor->getRatePerHour()) + QString::fromUtf8("đ"),
                 QString::fromUtf8("%1 năm").arg(tutor->getYearsOfExperience()),
                 joinStrings(tutor->getTeachingAreas())
             };
-            for (int col = 0; col < 6; ++col) {
+            for (int col = 0; col < 8; ++col) {
                 auto* item = new QTableWidgetItem(cells[col]);
-                if (col == 0 || col == 2) item->setTextAlignment(Qt::AlignCenter);
-                if (col == 2) item->setForeground(QColor("#1769B1"));
+                if (col == 0 || col == 2 || col == 4) item->setTextAlignment(Qt::AlignCenter);
+                if (col == 4) item->setForeground(QColor("#1769B1"));
+                if (!result.eligible && (col == 2 || col == 3))
+                    item->setForeground(QColor("#B45309"));
                 matchCandidatesTable->setItem(static_cast<int>(i), col, item);
             }
         }
@@ -3185,68 +3453,100 @@ void MainWindow::runSmartMatching() {
         matchCandidatesTable->blockSignals(false);
         matchCandidatesTable->setCurrentCell(0, 1);
         matchCandidatesTable->selectRow(0);
+    } else if (matchCandidatesTable) {
+        matchCandidatesTable->setRowCount(0);
+        matchCandidatesTable->setVisible(false);
     }
-    // Also update details if currentCellChanged was not emitted by the widget.
-    selectMatchingCandidate(0);
+    if (!matchCandidateResults.empty()) {
+        // Also update details if currentCellChanged was not emitted by the widget.
+        selectMatchingCandidate(0);
+    }
 }
 
 void MainWindow::acceptCandidateMatch() {
-    if (!currentMatchedStudent || !currentMatchedTutor) {
+    if (!currentMatchedStudent || !currentMatchedTutor || !currentMatchedSelectable) {
         QMessageBox::warning(this, QString::fromUtf8("Thông báo"),
-            QString::fromUtf8("Vui lòng tìm gia sư phù hợp trước khi xác nhận."));
+            QString::fromUtf8("Hãy chọn một gia sư dạy đủ các môn đã đăng ký."));
         return;
     }
 
     ClassService service(students, tutors, classes);
     service.synchronize();
-    Student matchingRequest = *currentMatchedStudent;
-    if (!currentMatchedSubject.empty()) matchingRequest.setNeedSubjects({currentMatchedSubject});
-    if (service.isAssignedTo(currentMatchedStudent->getPersonID(), currentMatchedTutor->getPersonID()) ||
-        !MatchingService::meetsMandatoryRequirements(matchingRequest, *currentMatchedTutor)) {
+    bool subjectAlreadyAssigned = currentMatchedSubjects.empty();
+    for (size_t i = 0; i < currentMatchedSubjects.size(); ++i) {
+        if (service.hasAssignedSubject(currentMatchedStudent->getPersonID(),
+                                       currentMatchedSubjects[i])) {
+            subjectAlreadyAssigned = true;
+            break;
+        }
+    }
+    bool teachesAllSubjects = true;
+    for (size_t i = 0; i < currentMatchedSubjects.size(); ++i)
+        if (!SubjectUtils::contains(currentMatchedTutor->getSubjects(), currentMatchedSubjects[i])) {
+            teachesAllSubjects = false;
+            break;
+        }
+    if (subjectAlreadyAssigned || !teachesAllSubjects ||
+        service.isAssignedTo(currentMatchedStudent->getPersonID(), currentMatchedTutor->getPersonID())) {
         clearMatchingCandidates();
         QMessageBox::warning(this, QString::fromUtf8("Kết quả không còn hợp lệ"),
-            QString::fromUtf8("Gia sư đã được ghép, hết chỗ hoặc điều kiện đã thay đổi. Hãy tìm lại."));
+            QString::fromUtf8("Gia sư đã được ghép, không còn dạy đủ môn hoặc thông tin đã thay đổi. Hãy tìm lại."));
         return;
     }
 
     auto reply = QMessageBox::question(this, QString::fromUtf8("Xác nhận ghép gia sư"),
-        QString::fromUtf8("Ghép gia sư %1 cho học sinh %2 và tạo một lớp học?")
+        QString::fromUtf8("Ghép gia sư %1 cho học sinh %2, các môn %3 và tạo một lớp học?")
             .arg(QString::fromStdString(currentMatchedTutor->getFullName()),
-                 QString::fromStdString(currentMatchedStudent->getFullName())),
-        QMessageBox::Yes | QMessageBox::No);
+                 QString::fromStdString(currentMatchedStudent->getFullName()),
+                 [&] {
+                     QStringList names;
+                     for (size_t i = 0; i < currentMatchedSubjects.size(); ++i)
+                         names.push_back(QString::fromStdString(currentMatchedSubjects[i]));
+                     return names.join(", ");
+                 }()),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
     if (reply != QMessageBox::Yes) return;
 
-    // Choose a genuinely unoccupied day. The class model has only weekdays,
-    // not hour ranges, so one day is reserved conservatively.
-    const auto available = service.availableSlots(*currentMatchedStudent, *currentMatchedTutor);
+    // Keep existing bookings conflict-free, even when availability declarations need consent.
+    auto available = service.availableSlots(*currentMatchedStudent, *currentMatchedTutor);
+    if (available.empty()) available = service.unreservedSlots(*currentMatchedStudent, *currentMatchedTutor);
     if (available.empty()) {
         clearMatchingCandidates();
         QMessageBox::warning(this, QString::fromUtf8("Lịch đã kín"),
-            QString::fromUtf8("Học sinh hoặc gia sư không còn ngày học trống. Hãy tìm lại."));
+            QString::fromUtf8("Không còn ngày nào tránh được các lớp đang xếp lịch của học sinh hoặc gia sư."));
         return;
     }
     const string schedule = available[0];
     string classID = IdGenerator::nextFor("LH", classes, [](TutoringClass* x) { return x->getClassID(); });
     string today = QDate::currentDate().toString("dd/MM/yyyy").toStdString();
-    string subject = currentMatchedStudent->getGrade() + " - " +
-        (currentMatchedSubject.empty() ? joinStrings(currentMatchedStudent->getNeedSubjects()).toStdString()
-                                       : currentMatchedSubject);
+    string subjects;
+    for (size_t i = 0; i < currentMatchedSubjects.size(); ++i) {
+        if (i) subjects += ", ";
+        subjects += currentMatchedSubjects[i];
+    }
+    string subject = currentMatchedStudent->getGrade() + " - " + subjects;
     TutoringClass candidate(classID, currentMatchedStudent->getPersonID(),
                             currentMatchedTutor->getPersonID(), subject, schedule,
                             today, "Đang học", currentMatchedTutor->getRatePerHour(), today, today);
     const QString studentName = QString::fromStdString(currentMatchedStudent->getFullName());
     const QString tutorName = QString::fromStdString(currentMatchedTutor->getFullName());
     string error;
-    if (!service.create(candidate, error)) {
+    bool saved = service.create(candidate, error);
+    if (!saved && requiresTutorConsent(error)) {
+        if (!confirmTutorConsent(this, currentMatchedStudent, currentMatchedTutor, error)) return;
+        saved = service.create(candidate, error, true);
+    }
+    if (!saved) {
         QMessageBox::warning(this, QString::fromUtf8("Không thể ghép gia sư"), QString::fromStdString(error));
         return;
     }
     currentMatchedStudent = nullptr;
     currentMatchedTutor = nullptr;
-    currentMatchedSubject.clear();
+    currentMatchedSelectable = false;
+    currentMatchedSubjects.clear();
     if (btnAcceptCandidate) btnAcceptCandidate->setEnabled(false);
     refreshAll();
-    QMessageBox::information(this, QString::fromUtf8("Ghép nối thành công"),
+    UiFeedback::notify(this,
         QString::fromUtf8("Đã ghép gia sư %1 cho học sinh %2 và tạo lớp %3.")
             .arg(tutorName, studentName, QString::fromStdString(classID)));
     switchPage(4);
@@ -3287,7 +3587,8 @@ QWidget* MainWindow::createClassPage() {
     tCol->addWidget(pageTitle);
     tCol->addWidget(pageDesc);
     topLayout->addLayout(tCol, 1);
-    auto* btnCreateClass = button(QString::fromUtf8("📖⁺  Tạo lớp học"), false, topCard);
+    auto* btnCreateClass = button(QString::fromUtf8("Tạo lớp học"), false, topCard);
+    setLucide(btnCreateClass, "book-plus", QColor("#2F4BB8"));
     connect(btnCreateClass, &QPushButton::clicked, this, &MainWindow::onAddClass);
     styleBannerButton(btnCreateClass);
     topLayout->addWidget(btnCreateClass);
@@ -3379,7 +3680,7 @@ void MainWindow::populateClassTable() {
         const QString tutorInfo = toQ(c->getTutorID()) + " " + (tutor ? toQ(tutor->getFullName()) : QString());
         if (!studentFilter.isEmpty() && !matchesSearch(studentInfo, studentFilter)) continue;
         if (!tutorFilter.isEmpty() && !matchesSearch(tutorInfo, tutorFilter)) continue;
-        if (!subjFilter.isEmpty() && !matchesSearch(toQ(c->getSubject()), subjFilter)) continue;
+        if (!subjFilter.isEmpty() && !matchesSearch(toQ(c->getGrade() + " " + c->getSubject()), subjFilter)) continue;
         if (!scheduleFilter.isEmpty() && !matchesSearch(toQ(c->getSchedule()), scheduleFilter)) continue;
         if (!statusFilter.isEmpty() && statusFilter != QString::fromUtf8("Tất cả trạng thái")) {
             if (QString::fromStdString(c->getStatus()) != statusFilter) continue;
@@ -3401,9 +3702,20 @@ void MainWindow::populateClassTable() {
 
         Tutor* t = findTutor(c->getTutorID());
         QString tName = t ? QString::fromStdString(t->getFullName()) : (c->getTutorID().empty() ? QString::fromUtf8("Chưa có") : QString::fromStdString(c->getTutorID()));
-        classTable->setCellWidget(row, 2, label(tName, 12, false, TEXT_SUBTLE));
+        auto* tutorCell = label(tName, 12, false, TEXT_SUBTLE);
+        if (t && c->getTutorConsent() == "confirmed") {
+            tutorCell->setText(tName + QString::fromUtf8(" (đã xác nhận ngoại lệ)"));
+            tutorCell->setToolTip(QString::fromUtf8("Đã ghi nhận xác nhận của quản trị viên rằng gia sư đồng ý với các điều kiện ngoại lệ của lớp."));
+        } else if (t && c->getGradeException() == "confirmed") {
+            tutorCell->setText(tName + QString::fromUtf8(" (ngoài khối)"));
+            tutorCell->setToolTip(QString::fromUtf8("Đã xác nhận gia sư đồng ý nhận lớp ngoài khối."));
+        } else if (t && c->getGradeException() == "legacy" && !t->teachesGrade(c->getGrade())) {
+            tutorCell->setToolTip(QString::fromUtf8("Lớp có từ dữ liệu cũ, trước khi bổ sung khối giảng dạy."));
+        }
+        classTable->setCellWidget(row, 2, tutorCell);
 
-        classTable->setCellWidget(row, 3, label(QString::fromStdString(c->getSubject()), 12, false, TEXT_MAIN));
+        classTable->setCellWidget(row, 3, label((GradeUtils::fromTitle(c->getSubject()).empty() && !c->getGrade().empty()
+            ? QString::fromStdString(c->getGrade() + " - " + c->getSubject()) : QString::fromStdString(c->getSubject())), 12, false, TEXT_MAIN));
         classTable->setCellWidget(row, 4, label(c->getSchedule().empty() ?
             QString::fromUtf8("Chưa xếp lịch") : QString::fromStdString(c->getSchedule()),
             12, false, TEXT_MUTED));
@@ -3419,13 +3731,15 @@ void MainWindow::populateClassTable() {
         actL->setContentsMargins(4, 2, 4, 2);
         actL->setSpacing(4);
 
-        auto* btnEdit = new QPushButton(QString::fromUtf8("✎"), actW);
-        btnEdit->setToolTip(QString::fromUtf8("Chỉnh sửa"));
+        auto* btnEdit = new QPushButton(actW);
+        setLucide(btnEdit, "pencil", QColor("#2458E6"), 18);
+        UiFeedback::describeAction(btnEdit, QString::fromUtf8("Chỉnh sửa"));
         btnEdit->setFixedSize(32, 32);
         btnEdit->setStyleSheet("QPushButton { background:#F3F6FF; border:none; border-radius:16px; color:#2458E6; font-size:12px; } QPushButton:hover { background:#E6EEFF; }");
 
-        auto* btnDel = new QPushButton(QString::fromUtf8("🗑"), actW);
-        btnDel->setToolTip(QString::fromUtf8("Xóa"));
+        auto* btnDel = new QPushButton(actW);
+        setLucide(btnDel, "trash-2", QColor("#D64545"), 18);
+        UiFeedback::describeAction(btnDel, QString::fromUtf8("Xóa"));
         btnDel->setFixedSize(32, 32);
         btnDel->setStyleSheet("QPushButton { background:#FEF2F2; border:none; border-radius:16px; color:#D64545; font-size:12px; } QPushButton:hover { background:#FEE2E2; }");
 
@@ -3470,7 +3784,8 @@ QWidget* MainWindow::createStatisticsPage() {
     tCol->addWidget(label(QString::fromUtf8("Tổng quan dữ liệu hoạt động của nền tảng quản lý gia sư. Các chỉ số được cập nhật theo thời gian thực để hỗ trợ ra quyết định nhanh chóng."), 13, false, TEXT_MUTED));
     titleRow->addLayout(tCol, 1);
 
-    auto* refreshBtn = new QPushButton(QString::fromUtf8("🔄  Làm mới"), content);
+    auto* refreshBtn = new QPushButton(QString::fromUtf8("Làm mới"), content);
+    setLucide(refreshBtn, "refresh-cw", QColor("#FFFFFF"));
     refreshBtn->setFixedHeight(38);
     refreshBtn->setCursor(Qt::PointingHandCursor);
     refreshBtn->setStyleSheet(
@@ -3483,7 +3798,7 @@ QWidget* MainWindow::createStatisticsPage() {
     auto* metrics = new QHBoxLayout;
     metrics->setSpacing(12);
 
-    auto makeStatCardWithLbl = [](const QString& iconEmoji, const QString& trend, QLabel*& valOut,
+    auto makeStatCardWithLbl = [](const QString& iconName, const QString& trend, QLabel*& valOut,
                                    const QString& initVal, const QString& sub, const QString& iconBg = "#E6EEFF",
                                    const QString& iconFg = "#2458E6", bool isDark = false) {
         auto* f = new QFrame;
@@ -3495,8 +3810,8 @@ QWidget* MainWindow::createStatisticsPage() {
         l->setSpacing(8);
 
         auto* top = new QHBoxLayout;
-        auto* i = new QLabel(iconEmoji, f);
-        i->setAlignment(Qt::AlignCenter);
+        auto* i = new QLabel(f);
+        setLucide(i, iconName, QColor(iconFg), 20);
         i->setFixedSize(40, 40);
         i->setStyleSheet(QString(
             "background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #FFFFFF,stop:1 %1); border:1px solid #FFFFFF; color:%2; border-radius:12px; font-size:16px;").arg(iconBg, iconFg));
@@ -3520,18 +3835,18 @@ QWidget* MainWindow::createStatisticsPage() {
         return f;
     };
 
-    metrics->addWidget(makeStatCardWithLbl(QString::fromUtf8("👥"), "Dữ liệu", statTotalStudents, "0", QString::fromUtf8("Tổng học sinh"), "#E6EEFF", "#2458E6"), 1);
-    metrics->addWidget(makeStatCardWithLbl(QString::fromUtf8("👨‍🏫"), "Dữ liệu", statTotalTutors, "0", QString::fromUtf8("Tổng gia sư"), "#E8EBFD", "#6572E3"), 1);
-    metrics->addWidget(makeStatCardWithLbl(QString::fromUtf8("👤"), QString::fromUtf8("● LIVE"), statAvailTutors, "0", QString::fromUtf8("Gia sư sẵn sàng nhận lớp"), "#D3F4E3", "#5CC4A0", true), 1);
-    metrics->addWidget(makeStatCardWithLbl(QString::fromUtf8("📖"), "Dữ liệu", statActiveClasses, "0", QString::fromUtf8("Lớp đang hoạt động"), "#E6EEFF", "#2458E6"), 1);
-    metrics->addWidget(makeStatCardWithLbl(QString::fromUtf8("⚙"), "Tự động", statMatchRate, "0%", QString::fromUtf8("Tỷ lệ ghép thành công"), "#FEF3C7", "#D97706"), 1);
+    metrics->addWidget(makeStatCardWithLbl(QString::fromUtf8("users"), "Dữ liệu", statTotalStudents, "0", QString::fromUtf8("Tổng học sinh"), "#E6EEFF", "#2458E6"), 1);
+    metrics->addWidget(makeStatCardWithLbl(QString::fromUtf8("graduation-cap"), "Dữ liệu", statTotalTutors, "0", QString::fromUtf8("Tổng gia sư"), "#E8EBFD", "#6572E3"), 1);
+    metrics->addWidget(makeStatCardWithLbl(QString::fromUtf8("user-round"), QString::fromUtf8("● LIVE"), statAvailTutors, "0", QString::fromUtf8("Gia sư sẵn sàng nhận lớp"), "#D3F4E3", "#5CC4A0", true), 1);
+    metrics->addWidget(makeStatCardWithLbl(QString::fromUtf8("book-open"), "Dữ liệu", statActiveClasses, "0", QString::fromUtf8("Lớp đang hoạt động"), "#E6EEFF", "#2458E6"), 1);
+    metrics->addWidget(makeStatCardWithLbl(QString::fromUtf8("settings"), "Tự động", statMatchRate, "0%", QString::fromUtf8("Tỷ lệ ghép thành công"), "#FEF3C7", "#D97706"), 1);
 
     l->addLayout(metrics);
     auto* contractMetrics = new QHBoxLayout;
     contractMetrics->setSpacing(12);
-    contractMetrics->addWidget(makeStatCardWithLbl(QString::fromUtf8("🧾"), "Dữ liệu",
+    contractMetrics->addWidget(makeStatCardWithLbl(QString::fromUtf8("file-text"), "Dữ liệu",
         statContractsCount, "0", QString::fromUtf8("Tổng hợp đồng"), "#E6EEFF", "#2458E6"),1);
-    contractMetrics->addWidget(makeStatCardWithLbl(QString::fromUtf8("💰"), "Đã ghi nhận",
+    contractMetrics->addWidget(makeStatCardWithLbl(QString::fromUtf8("wallet"), "Đã ghi nhận",
         statMonthlyRevenue, "0 đ", QString::fromUtf8("Thực thu tháng hiện tại"), "#D3F4E3", "#259B70"),1);
     l->addLayout(contractMetrics);
 
@@ -3905,7 +4220,7 @@ void MainWindow::onAddStudent() {
     cbGender->addItems({"Nam", QString::fromUtf8("Nữ")});
     auto* txtDob = birthDateField(&dialog);
     auto* cbGrade = new QComboBox(&dialog);
-    cbGrade->addItems({"10", "11", "12", "9", "8", "7", "6", "5"});
+    cbGrade->addItems({"10", "11", "12", "9", "8", "7", "6", "5", "4", "3", "2", "1"});
     auto* txtSubjects = new QLineEdit(&dialog);
     txtSubjects->setPlaceholderText(QString::fromUtf8("Vd: Toán, Lý"));
     auto* txtSchedule = new QLineEdit("T2,T4,T6", &dialog);
@@ -3934,13 +4249,14 @@ void MainWindow::onAddStudent() {
     attachLive(txtPhone, phoneError);
     attachLive(txtDob, [](const QString& v) { return dobError(v, 5, 25, QString::fromUtf8("học sinh")); });
     attachLive(txtBudget, [](const QString& v) { return moneyError(v, QString::fromUtf8("Ngân sách")); });
-    attachLive(txtSubjects, [](const QString& v) { return requiredError(v, QString::fromUtf8("Môn cần học")); });
+    attachLive(txtSubjects, [](const QString& v) { return subjectInputError(v, QString::fromUtf8("Môn cần học")); });
+    attachLive(txtSchedule, scheduleInputError);
 
     auto* btnBox = new QHBoxLayout;
     auto* btnCancel = new QPushButton(QString::fromUtf8("Hủy"), &dialog);
     btnCancel->setStyleSheet("QPushButton { background:#5B7188; color:white; padding:9px 18px; border:none; border-radius:6px; font-weight:600; } QPushButton:hover { background:#4A5F75; }");btnCancel->setCursor(Qt::PointingHandCursor);
     auto* btnSave = new QPushButton(QString::fromUtf8("Lưu học sinh"), &dialog);
-    btnSave->setStyleSheet(QString("QPushButton { background:%1; color:%2; padding:9px 18px; border:none; border-radius:6px; font-weight:700; } QPushButton:hover { background:%3; }").arg(GRADIENT, ON_ACCENT, GRADIENT_HOVER));btnSave->setCursor(Qt::PointingHandCursor);
+    btnSave->setStyleSheet(QString("QPushButton { background:%1; color:%2; padding:9px 18px; border:none; border-radius:6px; font-weight:700; } QPushButton:hover { background:%3; } QPushButton:disabled { background:#CBD5EA; color:#7385A9; }").arg(GRADIENT, ON_ACCENT, GRADIENT_HOVER));btnSave->setCursor(Qt::PointingHandCursor);
     btnBox->addStretch();
     btnBox->addWidget(btnCancel);
     btnBox->addWidget(btnSave);
@@ -3959,6 +4275,7 @@ void MainWindow::onAddStudent() {
         fc.check(txtSchedule, scheduleInputError(txtSchedule->text().trimmed()));
         fc.check(txtBudget, moneyError(txtBudget->text().trimmed(), QString::fromUtf8("Ngân sách")));
         if (!fc.report(&dialog)) return;
+        btnSave->setEnabled(false);
         txtId->setText(txtId->text().trimmed().toUpper());
 
         Vector<string> subList = FileManager::splitString(txtSubjects->text().toStdString(), ',');
@@ -3980,6 +4297,7 @@ void MainWindow::onAddStudent() {
         );
         students.push_back(s);
         if (!FileManager::saveAll(students, tutors, classes)) {
+            btnSave->setEnabled(true);
             students.pop_back();
             delete s;
             QMessageBox::critical(&dialog, QString::fromUtf8("Lỗi lưu dữ liệu"),
@@ -3987,7 +4305,8 @@ void MainWindow::onAddStudent() {
             return;
         }
         refreshAll();
-        auto answer = QMessageBox::question(&dialog, QString::fromUtf8("Lưu thành công"),
+        UiFeedback::notify(this, QString::fromUtf8("Đã lưu bản ghi thành công."));
+        auto answer = QMessageBox::question(&dialog, QString::fromUtf8("Nhập thêm bản ghi"),
             QString::fromUtf8("Đã lưu học sinh. Bạn có muốn nhập tiếp không?"),
             QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
         dialog.done(answer == QMessageBox::Yes ? 2 : QDialog::Accepted);
@@ -4020,7 +4339,7 @@ void MainWindow::onEditStudent(Student* s) {
     cbGender->setCurrentText(QString::fromStdString(s->getGender()));
     auto* txtDob = birthDateField(&dialog, QString::fromStdString(s->getDateOfBirth()));
     auto* cbGrade = new QComboBox(&dialog);
-    cbGrade->addItems({"10", "11", "12", "9", "8", "7", "6", "5"});
+    cbGrade->addItems({"10", "11", "12", "9", "8", "7", "6", "5", "4", "3", "2", "1"});
     cbGrade->setCurrentText(QString::fromStdString(s->getGrade()));
     auto* txtSubjects = new QLineEdit(joinStrings(s->getNeedSubjects()), &dialog);
     auto* txtSchedule = new QLineEdit(QString::fromStdString(s->getAvailableSchedule()), &dialog);
@@ -4047,13 +4366,14 @@ void MainWindow::onEditStudent(Student* s) {
     attachLive(txtPhone, phoneError);
     attachLive(txtDob, [](const QString& v) { return dobError(v, 5, 25, QString::fromUtf8("học sinh")); });
     attachLive(txtBudget, [](const QString& v) { return moneyError(v, QString::fromUtf8("Ngân sách")); });
-    attachLive(txtSubjects, [](const QString& v) { return requiredError(v, QString::fromUtf8("Môn cần học")); });
+    attachLive(txtSubjects, [](const QString& v) { return subjectInputError(v, QString::fromUtf8("Môn cần học")); });
+    attachLive(txtSchedule, scheduleInputError);
 
     auto* btnBox = new QHBoxLayout;
     auto* btnCancel = new QPushButton(QString::fromUtf8("Hủy"), &dialog);
     btnCancel->setStyleSheet("QPushButton { background:#5B7188; color:white; padding:9px 18px; border:none; border-radius:6px; font-weight:600; } QPushButton:hover { background:#4A5F75; }");btnCancel->setCursor(Qt::PointingHandCursor);
     auto* btnSave = new QPushButton(QString::fromUtf8("Cập nhật"), &dialog);
-    btnSave->setStyleSheet(QString("QPushButton { background:%1; color:%2; padding:9px 18px; border:none; border-radius:6px; font-weight:700; } QPushButton:hover { background:%3; }").arg(GRADIENT, ON_ACCENT, GRADIENT_HOVER));btnSave->setCursor(Qt::PointingHandCursor);
+    btnSave->setStyleSheet(QString("QPushButton { background:%1; color:%2; padding:9px 18px; border:none; border-radius:6px; font-weight:700; } QPushButton:hover { background:%3; } QPushButton:disabled { background:#CBD5EA; color:#7385A9; }").arg(GRADIENT, ON_ACCENT, GRADIENT_HOVER));btnSave->setCursor(Qt::PointingHandCursor);
     btnBox->addStretch();
     btnBox->addWidget(btnCancel);
     btnBox->addWidget(btnSave);
@@ -4069,6 +4389,7 @@ void MainWindow::onEditStudent(Student* s) {
         fc.check(txtSchedule, scheduleInputError(txtSchedule->text().trimmed()));
         fc.check(txtBudget, moneyError(txtBudget->text().trimmed(), QString::fromUtf8("Ngân sách")));
         if (!fc.report(&dialog)) return;
+        btnSave->setEnabled(false);
 
         Student proposed = *s;
         proposed.setFullName(txtName->text().trimmed().toStdString());
@@ -4085,6 +4406,7 @@ void MainWindow::onEditStudent(Student* s) {
 
         string error;
         if (!ClassService(students, tutors, classes).updateStudent(*s, proposed, error)) {
+            btnSave->setEnabled(true);
             QMessageBox::warning(&dialog, QString::fromUtf8("Không thể cập nhật học sinh"),
                                  QString::fromStdString(error));
             return;
@@ -4092,7 +4414,7 @@ void MainWindow::onEditStudent(Student* s) {
         currentMatchedStudent = nullptr;
         currentMatchedTutor = nullptr;
         refreshAll();
-        QMessageBox::information(&dialog, QString::fromUtf8("Thành công"), QString::fromUtf8("Đã cập nhật thông tin học sinh!"));
+        UiFeedback::notify(this, QString::fromUtf8("Đã cập nhật thông tin học sinh!"));
         dialog.accept();
     });
 
@@ -4110,7 +4432,7 @@ void MainWindow::onDeleteStudent(Student* s) {
     if (QMessageBox::question(this, QString::fromUtf8("Xác nhận xóa"),
             QString::fromUtf8("Bạn có chắc muốn xóa học sinh %1 (%2)?")
                 .arg(QString::fromStdString(s->getFullName()), QString::fromStdString(s->getPersonID())),
-            QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes) return;
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
     for (size_t i = 0; i < students.size(); ++i) {
         if (students[i] != s) continue;
         const Vector<Student*> originalOrder = students;
@@ -4124,8 +4446,7 @@ void MainWindow::onDeleteStudent(Student* s) {
         if (currentMatchedStudent == s) { currentMatchedStudent = nullptr; currentMatchedTutor = nullptr; }
         delete s;
         refreshAll();
-        QMessageBox::information(this, QString::fromUtf8("Thành công"),
-            QString::fromUtf8("Đã xóa học sinh."));
+        UiFeedback::notify(this, QString::fromUtf8("Đã xóa học sinh."));
         return;
     }
 }
@@ -4171,7 +4492,7 @@ void MainWindow::onViewStudent(Student* s) {
 void MainWindow::onAddTutor() {
     QDialog dialog(this);
     dialog.setWindowTitle(QString::fromUtf8("Thêm gia sư mới"));
-    dialog.resize(500, 580);
+    dialog.resize(500, 640);
     dialog.setStyleSheet(dialogStyle());
 
     auto* form = new QFormLayout(&dialog);
@@ -4190,6 +4511,8 @@ void MainWindow::onAddTutor() {
     auto* txtDob = birthDateField(&dialog);
     auto* txtSubjects = new QLineEdit(&dialog);
     txtSubjects->setPlaceholderText(QString::fromUtf8("Vd: Toán, Lý"));
+    auto* txtGrades = new QLineEdit(&dialog);
+    txtGrades->setPlaceholderText(QString::fromUtf8("VD: 6, 7, 8, 10"));
     auto* txtUni = new QLineEdit(QString::fromUtf8("Đại Học Sư Phạm"), &dialog);
     auto* spExp = new QSpinBox(&dialog);
     spExp->setRange(0, 40);
@@ -4205,6 +4528,8 @@ void MainWindow::onAddTutor() {
     form->addRow(label(QString::fromUtf8("Giới tính:")), cbGender);
     form->addRow(label(QString::fromUtf8("Ngày sinh *:")), txtDob);
     form->addRow(label(QString::fromUtf8("Môn dạy *:")), txtSubjects);
+    form->addRow(label(QString::fromUtf8("Khối muốn dạy *:")), txtGrades);
+    attachLive(txtGrades, teachingGradeError);
     form->addRow(label(QString::fromUtf8("Trình độ / Trường:")), txtUni);
     form->addRow(label(QString::fromUtf8("Số năm kinh nghiệm:")), spExp);
     form->addRow(label(QString::fromUtf8("Học phí / giờ:")), txtFee);
@@ -4218,13 +4543,14 @@ void MainWindow::onAddTutor() {
     attachLive(txtPhone, phoneError);
     attachLive(txtDob, [](const QString& v) { return dobError(v, 16, 70, QString::fromUtf8("gia sư")); });
     attachLive(txtFee, [](const QString& v) { return moneyError(v, QString::fromUtf8("Học phí")); });
-    attachLive(txtSubjects, [](const QString& v) { return requiredError(v, QString::fromUtf8("Môn dạy")); });
+    attachLive(txtSubjects, [](const QString& v) { return subjectInputError(v, QString::fromUtf8("Môn dạy")); });
+    attachLive(txtSchedule, scheduleInputError);
 
     auto* btnBox = new QHBoxLayout;
     auto* btnCancel = new QPushButton(QString::fromUtf8("Hủy"), &dialog);
     btnCancel->setStyleSheet("QPushButton { background:#5B7188; color:white; padding:9px 18px; border:none; border-radius:6px; font-weight:600; } QPushButton:hover { background:#4A5F75; }");btnCancel->setCursor(Qt::PointingHandCursor);
     auto* btnSave = new QPushButton(QString::fromUtf8("Lưu gia sư"), &dialog);
-    btnSave->setStyleSheet(QString("QPushButton { background:%1; color:%2; padding:9px 18px; border:none; border-radius:6px; font-weight:700; } QPushButton:hover { background:%3; }").arg(GRADIENT, ON_ACCENT, GRADIENT_HOVER));btnSave->setCursor(Qt::PointingHandCursor);
+    btnSave->setStyleSheet(QString("QPushButton { background:%1; color:%2; padding:9px 18px; border:none; border-radius:6px; font-weight:700; } QPushButton:hover { background:%3; } QPushButton:disabled { background:#CBD5EA; color:#7385A9; }").arg(GRADIENT, ON_ACCENT, GRADIENT_HOVER));btnSave->setCursor(Qt::PointingHandCursor);
     btnBox->addStretch();
     btnBox->addWidget(btnCancel);
     btnBox->addWidget(btnSave);
@@ -4240,9 +4566,11 @@ void MainWindow::onAddTutor() {
         fc.check(txtPhone, phoneError(txtPhone->text().trimmed()));
         fc.check(txtDob, dobError(txtDob->text().trimmed(), 16, 70, QString::fromUtf8("gia sư")));
         fc.check(txtSubjects, subjectInputError(txtSubjects->text().trimmed(), QString::fromUtf8("Môn dạy")));
+        fc.check(txtGrades, teachingGradeError(txtGrades->text()));
         fc.check(txtSchedule, scheduleInputError(txtSchedule->text().trimmed()));
         fc.check(txtFee, moneyError(txtFee->text().trimmed(), QString::fromUtf8("Học phí")));
         if (!fc.report(&dialog)) return;
+        btnSave->setEnabled(false);
         txtId->setText(txtId->text().trimmed().toUpper());
 
         Vector<string> subList = FileManager::splitString(txtSubjects->text().toStdString(), ',');
@@ -4265,11 +4593,12 @@ void MainWindow::onAddTutor() {
             0,
             {},
             areaList,
-            ""
+            "", FileManager::splitString(txtGrades->text().toStdString(), ',')
         );
 
         tutors.push_back(t);
         if (!FileManager::saveAll(students, tutors, classes)) {
+            btnSave->setEnabled(true);
             tutors.pop_back();
             delete t;
             QMessageBox::critical(&dialog, QString::fromUtf8("Lỗi lưu dữ liệu"),
@@ -4277,7 +4606,8 @@ void MainWindow::onAddTutor() {
             return;
         }
         refreshAll();
-        auto answer = QMessageBox::question(&dialog, QString::fromUtf8("Lưu thành công"),
+        UiFeedback::notify(this, QString::fromUtf8("Đã lưu bản ghi thành công."));
+        auto answer = QMessageBox::question(&dialog, QString::fromUtf8("Nhập thêm bản ghi"),
             QString::fromUtf8("Đã lưu gia sư. Bạn có muốn nhập tiếp không?"),
             QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
         dialog.done(answer == QMessageBox::Yes ? 2 : QDialog::Accepted);
@@ -4292,7 +4622,7 @@ void MainWindow::onEditTutor(Tutor* t) {
     if (!t) return;
     QDialog dialog(this);
     dialog.setWindowTitle(QString::fromUtf8("Chỉnh sửa gia sư: ") + QString::fromStdString(t->getFullName()));
-    dialog.resize(500, 580);
+    dialog.resize(500, 640);
     dialog.setStyleSheet(dialogStyle());
 
     auto* form = new QFormLayout(&dialog);
@@ -4310,6 +4640,8 @@ void MainWindow::onEditTutor(Tutor* t) {
     cbGender->setCurrentText(QString::fromStdString(t->getGender()));
     auto* txtDob = birthDateField(&dialog, QString::fromStdString(t->getDateOfBirth()));
     auto* txtSubjects = new QLineEdit(joinStrings(t->getSubjects()), &dialog);
+    auto* txtGrades = new QLineEdit(joinStrings(t->getTeachingGrades()), &dialog);
+    txtGrades->setPlaceholderText(QString::fromUtf8("VD: 6, 7, 8, 10"));
     auto* txtUni = new QLineEdit(QString::fromStdString(t->getUniversityOrDegree()), &dialog);
     auto* spExp = new QSpinBox(&dialog);
     spExp->setRange(0, 40);
@@ -4328,6 +4660,8 @@ void MainWindow::onEditTutor(Tutor* t) {
     form->addRow(label(QString::fromUtf8("Giới tính:")), cbGender);
     form->addRow(label(QString::fromUtf8("Ngày sinh *:")), txtDob);
     form->addRow(label(QString::fromUtf8("Môn dạy *:")), txtSubjects);
+    form->addRow(label(QString::fromUtf8("Khối muốn dạy *:")), txtGrades);
+    attachLive(txtGrades, teachingGradeError);
     form->addRow(label(QString::fromUtf8("Trình độ / Trường:")), txtUni);
     form->addRow(label(QString::fromUtf8("Số năm kinh nghiệm:")), spExp);
     form->addRow(label(QString::fromUtf8("Học phí / giờ:")), txtFee);
@@ -4339,13 +4673,14 @@ void MainWindow::onEditTutor(Tutor* t) {
     attachLive(txtPhone, phoneError);
     attachLive(txtDob, [](const QString& v) { return dobError(v, 16, 70, QString::fromUtf8("gia sư")); });
     attachLive(txtFee, [](const QString& v) { return moneyError(v, QString::fromUtf8("Học phí")); });
-    attachLive(txtSubjects, [](const QString& v) { return requiredError(v, QString::fromUtf8("Môn dạy")); });
+    attachLive(txtSubjects, [](const QString& v) { return subjectInputError(v, QString::fromUtf8("Môn dạy")); });
+    attachLive(txtSchedule, scheduleInputError);
 
     auto* btnBox = new QHBoxLayout;
     auto* btnCancel = new QPushButton(QString::fromUtf8("Hủy"), &dialog);
     btnCancel->setStyleSheet("QPushButton { background:#5B7188; color:white; padding:9px 18px; border:none; border-radius:6px; font-weight:600; } QPushButton:hover { background:#4A5F75; }");btnCancel->setCursor(Qt::PointingHandCursor);
     auto* btnSave = new QPushButton(QString::fromUtf8("Cập nhật"), &dialog);
-    btnSave->setStyleSheet(QString("QPushButton { background:%1; color:%2; padding:9px 18px; border:none; border-radius:6px; font-weight:700; } QPushButton:hover { background:%3; }").arg(GRADIENT, ON_ACCENT, GRADIENT_HOVER));btnSave->setCursor(Qt::PointingHandCursor);
+    btnSave->setStyleSheet(QString("QPushButton { background:%1; color:%2; padding:9px 18px; border:none; border-radius:6px; font-weight:700; } QPushButton:hover { background:%3; } QPushButton:disabled { background:#CBD5EA; color:#7385A9; }").arg(GRADIENT, ON_ACCENT, GRADIENT_HOVER));btnSave->setCursor(Qt::PointingHandCursor);
     btnBox->addStretch();
     btnBox->addWidget(btnCancel);
     btnBox->addWidget(btnSave);
@@ -4358,9 +4693,11 @@ void MainWindow::onEditTutor(Tutor* t) {
         fc.check(txtPhone, phoneError(txtPhone->text().trimmed()));
         fc.check(txtDob, dobError(txtDob->text().trimmed(), 16, 70, QString::fromUtf8("gia sư")));
         fc.check(txtSubjects, subjectInputError(txtSubjects->text().trimmed(), QString::fromUtf8("Môn dạy")));
+        fc.check(txtGrades, teachingGradeError(txtGrades->text()));
         fc.check(txtSchedule, scheduleInputError(txtSchedule->text().trimmed()));
         fc.check(txtFee, moneyError(txtFee->text().trimmed(), QString::fromUtf8("Học phí")));
         if (!fc.report(&dialog)) return;
+        btnSave->setEnabled(false);
 
         Tutor proposed = *t;
         proposed.setFullName(txtName->text().trimmed().toStdString());
@@ -4369,6 +4706,7 @@ void MainWindow::onEditTutor(Tutor* t) {
         proposed.setGender(cbGender->currentText().toStdString());
         proposed.setDateOfBirth(txtDob->text().trimmed().toStdString());
         proposed.setSubjects(FileManager::splitString(txtSubjects->text().toStdString(), ','));
+        proposed.setTeachingGrades(FileManager::splitString(txtGrades->text().toStdString(), ','));
         proposed.setUniversityOrDegree(txtUni->text().trimmed().toStdString());
         proposed.setYearsOfExperience(spExp->value());
         proposed.setRatePerHour(txtFee->text().trimmed().toStdString());
@@ -4378,6 +4716,7 @@ void MainWindow::onEditTutor(Tutor* t) {
 
         string error;
         if (!ClassService(students, tutors, classes).updateTutor(*t, proposed, error)) {
+            btnSave->setEnabled(true);
             QMessageBox::warning(&dialog, QString::fromUtf8("Không thể cập nhật gia sư"),
                                  QString::fromStdString(error));
             return;
@@ -4385,7 +4724,7 @@ void MainWindow::onEditTutor(Tutor* t) {
         currentMatchedStudent = nullptr;
         currentMatchedTutor = nullptr;
         refreshAll();
-        QMessageBox::information(&dialog, QString::fromUtf8("Thành công"), QString::fromUtf8("Đã cập nhật thông tin gia sư!"));
+        UiFeedback::notify(this, QString::fromUtf8("Đã cập nhật thông tin gia sư!"));
         dialog.accept();
     });
 
@@ -4403,7 +4742,7 @@ void MainWindow::onDeleteTutor(Tutor* t) {
     if (QMessageBox::question(this, QString::fromUtf8("Xác nhận xóa"),
             QString::fromUtf8("Bạn có chắc muốn xóa gia sư %1 (%2)?")
                 .arg(QString::fromStdString(t->getFullName()), QString::fromStdString(t->getPersonID())),
-            QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes) return;
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
     for (size_t i = 0; i < tutors.size(); ++i) {
         if (tutors[i] != t) continue;
         const Vector<Tutor*> originalOrder = tutors;
@@ -4417,8 +4756,7 @@ void MainWindow::onDeleteTutor(Tutor* t) {
         if (currentMatchedTutor == t) { currentMatchedStudent = nullptr; currentMatchedTutor = nullptr; }
         delete t;
         refreshAll();
-        QMessageBox::information(this, QString::fromUtf8("Thành công"),
-            QString::fromUtf8("Đã xóa gia sư."));
+        UiFeedback::notify(this, QString::fromUtf8("Đã xóa gia sư."));
         return;
     }
 }
@@ -4451,6 +4789,7 @@ void MainWindow::onViewTutor(Tutor* t) {
         ClassService::canReceiveStudents(*t) ? QString::fromUtf8("Sẵn sàng") : QString::fromUtf8("Đang bận")
     );
 
+    info += QString::fromUtf8("\nKhối muốn dạy: ") + gradeText(*t);
     QMessageBox::information(this, QString::fromUtf8("Thông tin chi tiết gia sư"), info);
 }
 
@@ -4460,7 +4799,7 @@ void MainWindow::onViewTutor(Tutor* t) {
 void MainWindow::onAddClass() {
     QDialog dialog(this);
     dialog.setWindowTitle(QString::fromUtf8("Tạo lớp học mới"));
-    dialog.resize(480, 445);
+    dialog.resize(500, 580);
     dialog.setStyleSheet(dialogStyle());
 
     auto* form = new QFormLayout(&dialog);
@@ -4481,7 +4820,9 @@ void MainWindow::onAddClass() {
         cbTutor->addItem(QString("%1 - %2").arg(QString::fromStdString(tutors[i]->getPersonID()), QString::fromStdString(tutors[i]->getFullName())), QString::fromStdString(tutors[i]->getPersonID()));
     }
 
-    auto* txtSubject = new QLineEdit(QString::fromUtf8("Toán Lớp 10"), &dialog);
+    auto* txtSubject = new QLineEdit(&dialog);
+    auto* subjectChoices = new QListWidget(&dialog);
+    auto* classGrade = new QLabel(&dialog);
     auto* txtSchedule = new QLineEdit("T2,T4,T6", &dialog);
     auto* txtStart = new QLineEdit(QDate::currentDate().toString("dd/MM/yyyy"), &dialog);
     auto* cbStatus = new QComboBox(&dialog);
@@ -4501,7 +4842,11 @@ void MainWindow::onAddClass() {
     form->addRow(label(QString::fromUtf8("Mã lớp:")), txtId);
     form->addRow(label(QString::fromUtf8("Học sinh *:")), cbStudent);
     form->addRow(label(QString::fromUtf8("Gia sư:")), cbTutor);
-    form->addRow(label(QString::fromUtf8("Môn học *:")), txtSubject);
+    form->addRow(label(QString::fromUtf8("Khối học sinh:")), classGrade);
+    form->addRow(label(QString::fromUtf8("Chọn môn đã đăng ký *:")), subjectChoices);
+    form->addRow(label(QString::fromUtf8("Tên môn / khối:")), txtSubject);
+    bindClassSubjects(dialog, cbStudent, subjectChoices, txtSubject, classGrade,
+                      [this](const string& id) { return findStudent(id); });
     form->addRow(label(QString::fromUtf8("Lịch học:")), txtSchedule);
     form->addRow(label(QString::fromUtf8("Ngày bắt đầu:")), txtStart);
     form->addRow(label(QString::fromUtf8("Trạng thái:")), cbStatus);
@@ -4509,13 +4854,14 @@ void MainWindow::onAddClass() {
 
     attachLive(txtSubject, [](const QString& v) { return requiredError(v, QString::fromUtf8("Môn học")); });
     attachStartDateLive(txtStart);
+    attachLive(txtSchedule, scheduleInputError);
     attachLive(txtFee, [](const QString& v) { return moneyError(v, QString::fromUtf8("Học phí")); });
 
     auto* btnBox = new QHBoxLayout;
     auto* btnCancel = new QPushButton(QString::fromUtf8("Hủy"), &dialog);
     btnCancel->setStyleSheet("QPushButton { background:#5B7188; color:white; padding:9px 18px; border:none; border-radius:6px; font-weight:600; } QPushButton:hover { background:#4A5F75; }");btnCancel->setCursor(Qt::PointingHandCursor);
     auto* btnSave = new QPushButton(QString::fromUtf8("Lưu lớp học"), &dialog);
-    btnSave->setStyleSheet(QString("QPushButton { background:%1; color:%2; padding:9px 18px; border:none; border-radius:6px; font-weight:700; } QPushButton:hover { background:%3; }").arg(GRADIENT, ON_ACCENT, GRADIENT_HOVER));btnSave->setCursor(Qt::PointingHandCursor);
+    btnSave->setStyleSheet(QString("QPushButton { background:%1; color:%2; padding:9px 18px; border:none; border-radius:6px; font-weight:700; } QPushButton:hover { background:%3; } QPushButton:disabled { background:#CBD5EA; color:#7385A9; }").arg(GRADIENT, ON_ACCENT, GRADIENT_HOVER));btnSave->setCursor(Qt::PointingHandCursor);
     btnBox->addStretch();
     btnBox->addWidget(btnCancel);
     btnBox->addWidget(btnSave);
@@ -4536,8 +4882,10 @@ void MainWindow::onAddClass() {
             }));
             fc.check(txtSubject, requiredError(txtSubject->text().trimmed(), QString::fromUtf8("Môn học")));
             fc.check(txtStart, dateError(txtStart->text().trimmed(), QString::fromUtf8("Ngày bắt đầu")));
+            fc.check(txtSchedule, scheduleInputError(txtSchedule->text().trimmed()));
             fc.check(txtFee, moneyError(txtFee->text().trimmed(), QString::fromUtf8("Học phí")));
             if (!fc.report(&dialog)) return;
+            btnSave->setEnabled(false);
             txtId->setText(txtId->text().trimmed().toUpper());
         }
 
@@ -4553,7 +4901,16 @@ void MainWindow::onAddClass() {
             cbStatus->currentText().toStdString(),
             txtFee->text().trimmed().toStdString(), today, today);
         string error;
-        if (!ClassService(students, tutors, classes).create(candidate, error)) {
+        ClassService service(students, tutors, classes);
+        bool saved = service.create(candidate, error);
+        if (!saved && requiresTutorConsent(error)) {
+            if (!confirmTutorConsent(&dialog, findStudent(sId), findTutor(tId), error)) {
+                btnSave->setEnabled(true); return;
+            }
+            saved = service.create(candidate, error, true);
+        }
+        if (!saved) {
+            btnSave->setEnabled(true);
             QMessageBox::warning(&dialog, QString::fromUtf8("Không thể tạo lớp"),
                                  QString::fromStdString(error));
             return;
@@ -4561,7 +4918,7 @@ void MainWindow::onAddClass() {
         currentMatchedStudent = nullptr;
         currentMatchedTutor = nullptr;
         refreshAll();
-        QMessageBox::information(&dialog, QString::fromUtf8("Thành công"), QString::fromUtf8("Đã tạo lớp học thành công!"));
+        UiFeedback::notify(this, QString::fromUtf8("Đã tạo lớp học thành công!"));
         dialog.accept();
     });
 
@@ -4572,7 +4929,7 @@ void MainWindow::onEditClass(TutoringClass* c) {
     if (!c) return;
     QDialog dialog(this);
     dialog.setWindowTitle(QString::fromUtf8("Chỉnh sửa lớp học: ") + QString::fromStdString(c->getClassID()));
-    dialog.resize(480, 445);
+    dialog.resize(500, 580);
     dialog.setStyleSheet(dialogStyle());
 
     auto* form = new QFormLayout(&dialog);
@@ -4603,6 +4960,8 @@ void MainWindow::onEditClass(TutoringClass* c) {
     cbTutor->setCurrentIndex(tIdx);
 
     auto* txtSubject = new QLineEdit(QString::fromStdString(c->getSubject()), &dialog);
+    auto* subjectChoices = new QListWidget(&dialog);
+    auto* classGrade = new QLabel(&dialog);
     auto* txtSchedule = new QLineEdit(QString::fromStdString(c->getSchedule()), &dialog);
     auto* txtStart = new QLineEdit(QString::fromStdString(c->getStartDate()), &dialog);
     auto* cbStatus = new QComboBox(&dialog);
@@ -4613,7 +4972,12 @@ void MainWindow::onEditClass(TutoringClass* c) {
     form->addRow(label(QString::fromUtf8("Mã lớp:")), txtId);
     form->addRow(label(QString::fromUtf8("Học sinh:")), cbStudent);
     form->addRow(label(QString::fromUtf8("Gia sư:")), cbTutor);
-    form->addRow(label(QString::fromUtf8("Môn học:")), txtSubject);
+    form->addRow(label(QString::fromUtf8("Khối học sinh:")), classGrade);
+    form->addRow(label(QString::fromUtf8("Chọn môn đã đăng ký *:")), subjectChoices);
+    form->addRow(label(QString::fromUtf8("Tên môn / khối:")), txtSubject);
+    bindClassSubjects(dialog, cbStudent, subjectChoices, txtSubject, classGrade,
+                      [this](const string& id) { return findStudent(id); }, c);
+    if (c->getStatus() == "Hoàn thành") { cbStudent->setEnabled(false); subjectChoices->setEnabled(false); }
     form->addRow(label(QString::fromUtf8("Lịch học:")), txtSchedule);
     form->addRow(label(QString::fromUtf8("Ngày bắt đầu:")), txtStart);
     form->addRow(label(QString::fromUtf8("Trạng thái:")), cbStatus);
@@ -4621,13 +4985,14 @@ void MainWindow::onEditClass(TutoringClass* c) {
 
     attachLive(txtSubject, [](const QString& v) { return requiredError(v, QString::fromUtf8("Môn học")); });
     attachStartDateLive(txtStart);
+    attachLive(txtSchedule, scheduleInputError);
     attachLive(txtFee, [](const QString& v) { return moneyError(v, QString::fromUtf8("Học phí")); });
 
     auto* btnBox = new QHBoxLayout;
     auto* btnCancel = new QPushButton(QString::fromUtf8("Hủy"), &dialog);
     btnCancel->setStyleSheet("QPushButton { background:#5B7188; color:white; padding:9px 18px; border:none; border-radius:6px; font-weight:600; } QPushButton:hover { background:#4A5F75; }");btnCancel->setCursor(Qt::PointingHandCursor);
     auto* btnSave = new QPushButton(QString::fromUtf8("Cập nhật"), &dialog);
-    btnSave->setStyleSheet(QString("QPushButton { background:%1; color:%2; padding:9px 18px; border:none; border-radius:6px; font-weight:700; } QPushButton:hover { background:%3; }").arg(GRADIENT, ON_ACCENT, GRADIENT_HOVER));btnSave->setCursor(Qt::PointingHandCursor);
+    btnSave->setStyleSheet(QString("QPushButton { background:%1; color:%2; padding:9px 18px; border:none; border-radius:6px; font-weight:700; } QPushButton:hover { background:%3; } QPushButton:disabled { background:#CBD5EA; color:#7385A9; }").arg(GRADIENT, ON_ACCENT, GRADIENT_HOVER));btnSave->setCursor(Qt::PointingHandCursor);
     btnBox->addStretch();
     btnBox->addWidget(btnCancel);
     btnBox->addWidget(btnSave);
@@ -4639,8 +5004,10 @@ void MainWindow::onEditClass(TutoringClass* c) {
             FormCheck fc;
             fc.check(txtSubject, requiredError(txtSubject->text().trimmed(), QString::fromUtf8("Môn học")));
             fc.check(txtStart, dateError(txtStart->text().trimmed(), QString::fromUtf8("Ngày bắt đầu")));
+            fc.check(txtSchedule, scheduleInputError(txtSchedule->text().trimmed()));
             fc.check(txtFee, moneyError(txtFee->text().trimmed(), QString::fromUtf8("Học phí")));
             if (!fc.report(&dialog)) return;
+            btnSave->setEnabled(false);
         }
         TutoringClass candidate = *c;
         candidate.setStudentID(cbStudent->currentData().toString().toStdString());
@@ -4652,7 +5019,17 @@ void MainWindow::onEditClass(TutoringClass* c) {
         candidate.setRatePerHour(txtFee->text().trimmed().toStdString());
         candidate.setUpdatedAt(QDate::currentDate().toString("dd/MM/yyyy").toStdString());
         string error;
-        if (!ClassService(students, tutors, classes).update(c->getClassID(), candidate, error)) {
+        ClassService service(students, tutors, classes);
+        bool saved = service.update(c->getClassID(), candidate, error);
+        if (!saved && requiresTutorConsent(error)) {
+            if (!confirmTutorConsent(&dialog, findStudent(candidate.getStudentID()),
+                                     findTutor(candidate.getTutorID()), error)) {
+                btnSave->setEnabled(true); return;
+            }
+            saved = service.update(c->getClassID(), candidate, error, true);
+        }
+        if (!saved) {
+            btnSave->setEnabled(true);
             QMessageBox::warning(&dialog, QString::fromUtf8("Không thể cập nhật lớp"),
                                  QString::fromStdString(error));
             return;
@@ -4660,7 +5037,7 @@ void MainWindow::onEditClass(TutoringClass* c) {
         currentMatchedStudent = nullptr;
         currentMatchedTutor = nullptr;
         refreshAll();
-        QMessageBox::information(&dialog, QString::fromUtf8("Thành công"), QString::fromUtf8("Đã cập nhật thông tin lớp học!"));
+        UiFeedback::notify(this, QString::fromUtf8("Đã cập nhật thông tin lớp học!"));
         dialog.accept();
     });
 
@@ -4673,7 +5050,7 @@ void MainWindow::onDeleteClass(TutoringClass* c) {
         QString::fromUtf8("Bạn có chắc muốn xóa lớp %1? Việc này sẽ cập nhật lại "
                           "trạng thái học sinh và số học sinh của gia sư.")
             .arg(QString::fromStdString(c->getClassID())),
-        QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes) return;
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
     string error;
     if (!ClassService(students, tutors, classes).remove(c->getClassID(), error)) {
         QMessageBox::warning(this, QString::fromUtf8("Không thể xóa lớp"), QString::fromStdString(error));
@@ -4682,8 +5059,7 @@ void MainWindow::onDeleteClass(TutoringClass* c) {
     currentMatchedStudent = nullptr;
     currentMatchedTutor = nullptr;
     refreshAll();
-    QMessageBox::information(this, QString::fromUtf8("Thành công"),
-        QString::fromUtf8("Đã xóa lớp và đồng bộ lại dữ liệu liên quan."));
+    UiFeedback::notify(this, QString::fromUtf8("Đã xóa lớp và đồng bộ lại dữ liệu liên quan."));
 }
 
 #include "MainWindow.moc"

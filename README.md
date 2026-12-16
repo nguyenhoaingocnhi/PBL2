@@ -1,3 +1,7 @@
+# Cập nhật matching theo khối (19/11/2026)
+
+Xem [hướng dẫn matching theo khối](HUONG_DAN_MATCHING_THEO_KHOI.md) trước khi cập nhật dữ liệu hoặc build.
+
 # PBL2 - TutorFlow: Quản lý và tìm kiếm gia sư
 
 Ứng dụng desktop **C++17 + Qt 6 Widgets + CMake** giúp trung tâm quản lý học sinh, gia sư, lớp học và
@@ -41,10 +45,10 @@ Chạy kiểm thử backend (không cần Qt):
 ctest --test-dir build --output-on-failure
 ```
 
-**Tài khoản demo trên GitHub:** `demo` / `TutorFlow-Demo-Only`. Đây là thông tin công khai chỉ để chạy dữ liệu minh họa; hãy đổi mật khẩu trước khi sử dụng dữ liệu riêng. Không dùng tài khoản này cho môi trường thật.
+**Tài khoản mặc định:** `admin` / `123456` (hãy đổi sau lần đăng nhập đầu; file `data/admin.txt` chỉ lưu bản băm).
 
 ## Thuật toán ghép gia sư
-**Bước 1 — lọc bắt buộc:** gia sư phải còn nhận học sinh, đang dạy dưới 8 học sinh khác nhau, dạy **toàn bộ môn đang tìm**, có lịch rảnh trùng (khi học sinh đã khai lịch), và học phí không vượt ngân sách nếu có. Học sinh đăng ký nhiều môn có thể chọn tìm theo **từng môn** để ghép nhiều gia sư khác nhau.
+**Bước 1 — lọc bắt buộc:** gia sư phải còn nhận học sinh, đang dạy dưới 8 học sinh khác nhau, dạy **tất cả môn đã chọn**, có lịch rảnh trùng và học phí không vượt ngân sách nếu có. Có thể chọn một hoặc nhiều môn; một gia sư được ghép phải dạy tất cả môn đã chọn.
 
 **Bước 2 — xếp hạng:** chỉ chấm điểm các ứng viên đã thỏa mãn điều kiện bắt buộc:
 
@@ -58,6 +62,9 @@ ctest --test-dir build --output-on-failure
 `điểm = tổng x (0.85 + 0.15 x tỉ lệ môn phủ) + điều chỉnh giới tính (+3 / -8) - số học sinh hiện có`, giới hạn 0-100.
 So sánh khu vực, môn, lịch **không phân biệt hoa/thường và dấu** ("Hải Châu" = "hai chau").
 Kết quả sắp xếp bằng **merge sort** tự cài (O(n log n), ổn định); cùng điểm thì học phí thấp hơn đứng trước.
+Màn hình tìm gia sư cũng thống kê hồ sơ bị loại theo học phí, lịch, trạng thái nhận lớp và sức chứa
+(các lý do có thể chồng lấp). Ứng viên chỉ thiếu đúng một điều kiện được hiển thị riêng là
+**gần phù hợp** để xem; điểm của nhóm này chỉ để tham khảo và không thể ghép cho đến khi đạt đủ điều kiện.
 
 ## Tính nhất quán nghiệp vụ
 
@@ -120,3 +127,18 @@ chọn thư mục dữ liệu thống nhất, giữ nguyên thứ tự khi rollb
 hợp đồng hỏng theo hướng fail-closed và chặn form có môn/lịch sai.
 Bản mới nhất đã chạy **389/389 kiểm tra backend thành công**, bao gồm bản
 AddressSanitizer/UBSan; giao diện Qt 6 vẫn cần xác minh trên máy có Qt.
+
+## Cập nhật Matching — 15/11/2026
+
+Màn hình tìm gia sư cho phép chọn **một hoặc nhiều môn chưa có lớp hiệu lực**.
+Gia sư đủ điều kiện phải dạy tất cả môn đã chọn; lớp được tạo sẽ lưu các môn đó
+cùng nhau. Ứng viên gần phù hợp có thể được xem nhưng không thể xác nhận ghép.
+Backend hỗ trợ ghép và xác thực theo tập môn được chọn.
+
+Xem [HUONG_DAN_MATCHING_THEO_MON_2026-11-15.md](HUONG_DAN_MATCHING_THEO_MON_2026-11-15.md)
+để xem nền tảng logic theo từng môn và các kiểm thử trước đó. Cập nhật mới nhất
+được kiểm thử bằng CMake/CTest; giao diện Qt được build trên Windows.
+
+
+## Thay emoji bằng icon (17/11/2026)
+Bộ icon nét mảnh phong cách Lucide đã được nhúng bằng Qt resource. Xem [HUONG_DAN_ICON_LUCIDE.md](HUONG_DAN_ICON_LUCIDE.md). Cần biên dịch lại PBL2App để xem giao diện mới.

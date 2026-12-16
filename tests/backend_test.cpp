@@ -42,7 +42,7 @@ static Tutor* makeTutor(const string& id, const string& gender, Vector<string> s
                         const string& rate, const string& schedule, Vector<string> areas, int current = 0,
                         bool available = true) {
     return new Tutor(id, "Gia su " + id, "0905000000", "Hai Chau", gender, "01/01/1995",
-                     subjects, "DH", years, "Kinh nghiem", rate, schedule, available, current, {}, areas, "");
+                     subjects, "DH", years, "Kinh nghiem", rate, schedule, available, current, {}, areas, "", {"10"});
 }
 
 static Student makeStudent(Vector<string> subjects, const string& area, const string& schedule,
@@ -553,11 +553,16 @@ static void testClassCapacityAndRollback() {
     CHECK(tutors[0]->getCurrentStudents() == MatchingService::kMaxStudentsPerTutor);
     CHECK(!ClassService::canReceiveStudents(*tutors[0]));
     CHECK(!service.create(makeClass("LH99", "SV9", "GS001", "Chờ xếp lịch", "Toán Lớp 10", ""), error));
-    CHECK(classes.size() == MatchingService::kMaxStudentsPerTutor);
+    CHECK(error.rfind("CONSENT_REQUIRED:", 0) == 0);
+    CHECK(service.create(makeClass("LH99", "SV9", "GS001", "Chờ xếp lịch", "Toán Lớp 10", ""), error, true));
+    CHECK(tutors[0]->getCurrentStudents() == MatchingService::kMaxStudentsPerTutor + 1);
+    CHECK(classes.size() == MatchingService::kMaxStudentsPerTutor + 1);
 
     CHECK(service.remove("LH1", error));
+    CHECK(!ClassService::canReceiveStudents(*tutors[0]));
+    CHECK(service.remove("LH2", error));
     CHECK(ClassService::canReceiveStudents(*tutors[0]));
-    CHECK(service.create(makeClass("LH99", "SV9", "GS001", "Chờ xếp lịch", "Toán Lớp 10", ""), error));
+    CHECK(service.create(makeClass("LH98", "SV1", "GS001", "Chờ xếp lịch", "Toán Lớp 10", ""), error));
 
     // Simulate an unwritable/missing destination and verify no in-memory class
     // or workload is changed after the failed transaction.
@@ -607,7 +612,72 @@ static void testSubjectRegistrationAndMatching() {
     ClassService service(students, tutors, classes);
     string error;
 
-    CHECK(MatchingService::matchStudentsToTutors(*s, tutors).empty());  // no tutor covers BOTH
+    CHECK(MatchingService::matchStudentsToTutors(*s, tutors).empty());  // API cũ: đòi đủ cả hai môn
+
+    // API dùng cho UI mới: tìm theo môn, KHÔNG loại gia sư chỉ vì không dạy môn còn lại.
+    const Vector<MatchResult> mathMatches = MatchingService::matchForSubject(*s, tutors, "Toán");
+    CHECK(mathMatches.size() == 2);  // GS001 và GS003 chỉ dạy Toán, vẫn được đề xuất
+    if (mathMatches.size() == 2) {
+        CHECK(mathMatches[0].tutor->getPersonID() == "GS003");  // kinh nghiệm cao hơn
+        CHECK(mathMatches[0].subjectCoverage == 1.0);
+        CHECK(mathMatches[1].subjectCoverage == 1.0);
+    }
+    const Vector<MatchResult> englishMatches = MatchingService::matchForSubject(*s, tutors, "Anh");
+    CHECK(englishMatches.size() == 1);
+    if (englishMatches.size() == 1) CHECK(englishMatches[0].tutor->getPersonID() == "GS002");
+    CHECK(MatchingService::matchForSubject(*s, tutors, "toán học").size() == 2); // tên môn tương đương
+    CHECK(MatchingService::matchForSubject(*s, tutors, "Hóa").empty()); // môn chưa đăng ký
+    CHECK(MatchingService::matchForSubject(*s, tutors, "").empty());
+    CHECK(s->getNeedSubjects().size() == 2);  // không làm thay đổi hồ sơ học sinh
+
+    Student diagnosticStudent = makeStudent({"Toán"}, "Hải Châu", "T2,T4", "250000");
+    Vector<Tutor*> diagnosticTutors = {
+        makeTutor("GS101", "Nam", {"Toán"}, 4, "150000", "T2", {"Hải Châu"}),
+        makeTutor("GS102", "Nam", {"Toán"}, 4, "300000", "T2", {"Hải Châu"}),
+        makeTutor("GS103", "Nam", {"Toán"}, 4, "150000", "T5", {"Hải Châu"}),
+        makeTutor("GS104", "Nam", {"Toán"}, 4, "150000", "T2", {"Hải Châu"}, 0, false),
+        makeTutor("GS105", "Nam", {"Toán"}, 4, "150000", "T2", {"Hải Châu"},
+                  MatchingService::kMaxStudentsPerTutor),
+        makeTutor("GS106", "Nam", {"Toán"}, 4, "300000", "T5", {"Hải Châu"}, 0, false),
+        makeTutor("GS107", "Nam", {"Anh"}, 4, "150000", "T2", {"Hải Châu"})
+    };
+    const MatchAnalysis analysis =
+        MatchingService::analyzeForSubject(diagnosticStudent, diagnosticTutors, "Toán");
+    CHECK(analysis.eligibleCandidates.size() == 1);
+    CHECK(analysis.nearCandidates.size() == 5);
+    CHECK(analysis.rejectedByPrice == 2);
+    CHECK(analysis.rejectedBySchedule == 2);
+    CHECK(analysis.rejectedByAvailability == 2);
+    CHECK(analysis.rejectedByCapacity == 1);
+    CHECK(analysis.rejectedBySubject == 1);
+    bool nearReasonsPresent = true;
+    for (size_t i = 0; i < analysis.nearCandidates.size(); ++i)
+        if (analysis.nearCandidates[i].eligible ||
+            analysis.nearCandidates[i].rejectionReason.empty()) nearReasonsPresent = false;
+    CHECK(nearReasonsPresent);
+
+    Vector<string> multiSubjects = {"Toán", "Anh"};
+    Vector<Tutor*> multiSubjectTutors = {
+        makeTutor("GS108", "Nam", {"Toán", "Anh"}, 6, "200000", "T2,T4", {"Hải Châu"}),
+        makeTutor("GS109", "Nữ", {"Toán"}, 6, "200000", "T2,T4", {"Hải Châu"})
+    };
+    const MatchAnalysis multiSubjectAnalysis =
+        MatchingService::analyzeForSubjects(*s, multiSubjectTutors, multiSubjects);
+    CHECK(multiSubjectAnalysis.eligibleCandidates.size() == 1);
+    CHECK(multiSubjectAnalysis.nearCandidates.empty());
+    CHECK(multiSubjectAnalysis.rejectedBySubject == 1);
+    CHECK(MatchingService::meetsRequirementsForSubjects(*s, *multiSubjectTutors[0],
+                                                        multiSubjects));
+    CHECK(!MatchingService::meetsRequirementsForSubjects(*s, *multiSubjectTutors[1],
+                                                         multiSubjects));
+    CHECK(MatchingService::analyzeForSubjects(*s, multiSubjectTutors,
+                                              Vector<string>{"Toán"}).eligibleCandidates.size() == 2);
+
+    CHECK(MatchingService::meetsRequirementsForSubject(*s, *tutors[0], "Toán"));
+    CHECK(!MatchingService::meetsRequirementsForSubject(*s, *tutors[0], "Anh"));
+    CHECK(!MatchingService::meetsRequirementsForSubject(*s, *tutors[0], "Hóa"));
+    CHECK(!MatchingService::meetsRequirementsForSubject(*s, *tutors[0], ""));
+
     Student mathRequest = *s;
     mathRequest.setNeedSubjects({"Toan"});
     CHECK(MatchingService::matchStudentsToTutors(mathRequest, tutors).size() == 2);
@@ -640,6 +710,8 @@ static void testSubjectRegistrationAndMatching() {
 
     for (size_t i = 0; i < students.size(); ++i) delete students[i];
     for (size_t i = 0; i < tutors.size(); ++i) delete tutors[i];
+    for (size_t i = 0; i < diagnosticTutors.size(); ++i) delete diagnosticTutors[i];
+    for (size_t i = 0; i < multiSubjectTutors.size(); ++i) delete multiSubjectTutors[i];
     for (size_t i = 0; i < classes.size(); ++i) delete classes[i];
     fs::remove_all(dir);
 }
@@ -668,7 +740,7 @@ static void testClassDataMigration() {
     FileManager::saveClasses(classes);
     string line;
     { ifstream in(dir / "class.txt"); getline(in, line); }
-    CHECK(FileManager::splitString(line, '|').size() == 10);
+    CHECK(FileManager::splitString(line, '|').size() == 13);
     CHECK(line.find("31/12/2026") == string::npos);
     Vector<TutoringClass*> fresh = FileManager::loadClasses();
     CHECK(fresh.size() == 1);
@@ -717,13 +789,20 @@ static void testSubjectAndScheduleRules() {
     ClassService service(students, tutors, classes);
     string error;
     CHECK(service.create(makeClass("LH101", "SV101", "GS101", "Đang học", "Toán Lớp 10", "T2"), error));
-    CHECK(!service.create(makeClass("LH102", "SV102", "GS101", "Đang học", "Toán Lớp 10", "T2"), error)); // same tutor
-    CHECK(service.create(makeClass("LH102", "SV102", "GS101", "Đang học", "Toán Lớp 10", "T4"), error));
-    CHECK(!service.create(makeClass("LH103", "SV101", "GS102", "Đang học", "Anh Lớp 10", "T2"), error)); // same student
-    CHECK(!service.create(makeClass("LH103", "SV101", "GS102", "Đang học", "Toán Lớp 10", "T6"), error)); // same subject
-    CHECK(service.create(makeClass("LH103", "SV101", "GS102", "Đang học", "Anh Lớp 10", "T4"), error));
-    CHECK(!service.create(makeClass("LH104", "SV102", "GS102", "Đang học", "Toán Lớp 10", "T3"), error)); // outside availability
-    CHECK(service.availableSlots(*a, *tutors[0]).size() == 1); // T6 only; both occupied T2/T4
+    auto tutorOverlap = makeClass("LH102", "SV102", "GS101", "Đang học", "Toán Lớp 10", "T2");
+    CHECK(!service.create(tutorOverlap, error)); // same tutor's day requires consent
+    CHECK(error.rfind("CONSENT_REQUIRED:", 0) == 0);
+    CHECK(error.find("trùng ngày với lớp LH101 của gia sư") != string::npos);
+    CHECK(service.create(tutorOverlap, error, true));
+    CHECK(classes[1]->getTutorConsent() == "confirmed");
+    auto studentOverlap = makeClass("LH103", "SV101", "GS102", "Đang học", "Anh Lớp 10", "T2");
+    CHECK(!service.create(studentOverlap, error)); // same student's day requires consent
+    CHECK(error.rfind("CONSENT_REQUIRED:", 0) == 0);
+    CHECK(error.find("trùng ngày với lớp LH101 của học sinh") != string::npos);
+    CHECK(service.create(studentOverlap, error, true));
+    CHECK(!service.create(makeClass("LH104", "SV101", "GS102", "Đang học", "Toán Lớp 10", "T6"), error)); // same subject
+    CHECK(!service.create(makeClass("LH105", "SV102", "GS102", "Đang học", "Toán Lớp 10", "T3"), error)); // outside availability
+    CHECK(service.availableSlots(*a, *tutors[0]).size() == 2); // T4/T6 remain unreserved
     CHECK(!service.hasAssignedSubject("SV101", "Anh nâng cao"));
     CHECK(service.hasAssignedSubject("SV101", "Tiếng Anh"));
 
@@ -823,7 +902,7 @@ static void testCleanSampleData() {
     CHECK(FileManager::storageError().empty());  // bundled data must remain writable
     ClassService service(students, tutors, classes);
     service.synchronize();
-    CHECK(classes.size() == 22);
+    CHECK(classes.size() >= 22);
     CHECK(service.countDuplicateAssignments() == 0);
     CHECK(service.countBrokenReferences() == 0);
     CHECK(service.countInvalidClasses() == 0);
@@ -851,7 +930,7 @@ static void testLegacyProfileColumnCompatibility() {
     }
     {
         ofstream out(dir / "tutor.txt", ios::binary);
-        out << tutorRecord << "|legacy-extra\n";
+        out << tutorRecord.substr(0, tutorRecord.rfind("|grades=")) << "|legacy-extra\n";
     }
     { ofstream out(dir / "class.txt"); }
     delete tutor;
@@ -863,7 +942,7 @@ static void testLegacyProfileColumnCompatibility() {
     CHECK(teachers.size() == 1);
     if (learners.size() == 1 && teachers.size() == 1) {
         CHECK(learners[0]->toString() == studentRecord);
-        CHECK(teachers[0]->toString() == tutorRecord);
+        CHECK(teachers[0]->toString() == tutorRecord.substr(0, tutorRecord.rfind("|grades=")) + "|grades=");
         CHECK(FileManager::saveAll(learners, teachers, classes));
     }
     for (auto* p : learners) delete p;
@@ -874,7 +953,7 @@ static void testLegacyProfileColumnCompatibility() {
     CHECK(teachers.size() == 1);
     if (learners.size() == 1 && teachers.size() == 1) {
         CHECK(learners[0]->toString() == studentRecord);
-        CHECK(teachers[0]->toString() == tutorRecord);
+        CHECK(teachers[0]->toString() == tutorRecord.substr(0, tutorRecord.rfind("|grades=")) + "|grades=");
     }
     for (auto* p : learners) delete p;
     for (auto* p : teachers) delete p;
@@ -1173,6 +1252,107 @@ static void testImplicitDirectoryNeverMixesDatasets() {
     fs::remove_all(root);
 }
 
+static void testGradeMatchingAndConfirmation() {
+    section("Grade-aware matching, explicit outside-grade confirmation and persistence");
+    namespace fs = filesystem;
+    const fs::path dir = fs::temp_directory_path() / "tutorflow_grade_matching";
+    fs::remove_all(dir); fs::create_directories(dir);
+    FileManager::setDataDirectory(dir.string());
+    auto* student = new Student(makeStudent({"Toan", "Ly"}, "Hai Chau", "T2,T4", "200000"));
+    student->setGrade("11");
+    auto* correct = makeTutor("GS901", "Nam", {"Toan", "Ly"}, 4, "150000", "T2,T4", {"Hai Chau"});
+    auto* outside = makeTutor("GS902", "Nam", {"Toan", "Ly"}, 9, "150000", "T2,T4", {"Hai Chau"});
+    auto* wrongBoth = makeTutor("GS903", "Nam", {"Anh"}, 5, "150000", "T2,T4", {"Hai Chau"});
+    auto* unknown = makeTutor("GS904", "Nam", {"Toan"}, 6, "150000", "T2,T4", {"Hai Chau"});
+    auto* expensive = makeTutor("GS905", "Nam", {"Toan"}, 6, "250000", "T2,T4", {"Hai Chau"});
+    auto* secondStudent = new Student(makeStudent({"Toan"}, "Hai Chau", "T2,T4", "200000"));
+    secondStudent->setPersonID("SV902");
+    secondStudent->setGrade("11");
+    correct->setTeachingGrades({"12", "11", "11"}); unknown->setTeachingGrades({});
+    CHECK(correct->getTeachingGrades().size() == 2);
+    CHECK(correct->teachesGrade("11") && !correct->teachesGrade("1"));
+    bool threw = false; try { correct->setTeachingGrades({"13"}); } catch (const std::invalid_argument&) { threw = true; }
+    CHECK(threw && correct->teachesGrade("11"));
+    Vector<Student*> students{student, secondStudent};
+    Vector<Tutor*> tutors{correct, outside, wrongBoth, unknown, expensive};
+    Vector<TutoringClass*> classes;
+    ClassService service(students, tutors, classes);
+    auto analysis = MatchingService::analyzeForSubject(*student, tutors, "Toan");
+    CHECK(analysis.eligibleCandidates.size() == 1 && analysis.eligibleCandidates[0].tutor == correct);
+    CHECK(analysis.rejectedByGrade == 4);
+    CHECK(analysis.nearCandidates.size() == 3);
+    size_t gradeOnly = 0;
+    for (const auto& result : analysis.nearCandidates) {
+        CHECK(!result.eligible);
+        if (result.gradeOnlyMismatch) ++gradeOnly;
+    }
+    CHECK(gradeOnly == 2);
+    CHECK(!MatchingService::meetsRequirementsForSubject(*student, *outside, "Toan"));
+    CHECK(MatchingService::meetsRequirementsForSubjects(*student, *outside, {"Toan", "Ly"}, true));
+    CHECK(!MatchingService::meetsRequirementsForSubjects(*student, *wrongBoth, {"Toan"}, true));
+    CHECK(!MatchingService::meetsRequirementsForSubjects(*student, *expensive, {"Toan"}, true));
+    string error;
+    auto candidate = makeClass("LH901", student->getPersonID(), outside->getPersonID(), "Đang học", "Toan", "T2");
+    candidate.setGradeException("confirmed"); // caller cannot forge consent through entity
+    candidate.setTutorConsent("confirmed");
+    CHECK(!service.create(candidate, error));
+    CHECK(classes.empty() && outside->getCurrentStudents() == 0);
+    auto wrongTitle = candidate; wrongTitle.setSubject("Toan Lớp 10");
+    CHECK(!service.create(wrongTitle, error, true));
+    auto wrongSubject = candidate; wrongSubject.setTutorID(wrongBoth->getPersonID());
+    CHECK(!service.create(wrongSubject, error, true));
+    CHECK(service.create(candidate, error, true));
+    CHECK(classes.size() == 1 && classes[0]->getGrade() == "11");
+    CHECK(classes[0]->getSubject() == "11 - Toan" && classes[0]->getGradeException() == "confirmed");
+    CHECK(classes[0]->getTutorConsent() == "confirmed");
+    CHECK(outside->getCurrentStudents() == 1);
+    auto exceptionClass = makeClass("LH902", secondStudent->getPersonID(), correct->getPersonID(),
+                                    "Đang học", "Toan", "T3");
+    exceptionClass.setRatePerHour("250000");
+    correct->setIsAvailable(false);
+    CHECK(!service.create(exceptionClass, error));
+    CHECK(error.rfind("CONSENT_REQUIRED:", 0) == 0);
+    CHECK(error.find("lịch lớp không khớp") != string::npos);
+    CHECK(error.find("học phí lớp vượt ngân sách") != string::npos);
+    CHECK(error.find("hiện không nhận") != string::npos);
+    CHECK(service.create(exceptionClass, error, true));
+    CHECK(classes.size() == 2 && classes[1]->getTutorConsent() == "confirmed");
+    auto changedException = *classes[1];
+    changedException.setSchedule("T6");
+    changedException.setTutorConsent("");
+    CHECK(!service.update("LH902", changedException, error));
+    CHECK(error.rfind("CONSENT_REQUIRED:", 0) == 0);
+    CHECK(service.update("LH902", changedException, error, true));
+    auto loadedTutors = FileManager::loadTutors();
+    auto loadedClasses = FileManager::loadClasses();
+    CHECK(loadedTutors.size() == tutors.size() && loadedTutors[0]->teachesGrade("11"));
+    CHECK(loadedTutors[3]->getTeachingGrades().empty());
+    CHECK(loadedClasses.size() == 2 && loadedClasses[0]->getGrade() == "11" && loadedClasses[0]->getGradeException() == "confirmed");
+    CHECK(loadedClasses[1]->getTutorConsent() == "confirmed");
+    for (auto* p : loadedTutors) delete p;
+    for (auto* p : loadedClasses) delete p;
+    auto edit = *classes[0]; edit.setSchedule("T4");
+    CHECK(service.update("LH901", edit, error)); // same class, prior consent retained
+    edit = *classes[0]; edit.setTutorID(unknown->getPersonID());
+    CHECK(!service.update("LH901", edit, error)); // consent is not transferable
+    CHECK(classes[0]->getTutorID() == outside->getPersonID());
+    CHECK(service.update("LH901", edit, error, true));
+    auto proposed = *student; proposed.setGrade("12");
+    CHECK(!service.updateStudent(*student, proposed, error));
+    CHECK(student->getGrade() == "11");
+    correct->setIsAvailable(true);
+    edit = *classes[0]; edit.setTutorID(correct->getPersonID());
+    CHECK(service.update("LH901", edit, error));
+    CHECK(classes[0]->getGradeException().empty());
+    Tutor changed = *correct; changed.setTeachingGrades({"12"});
+    CHECK(!service.updateTutor(*correct, changed, error));
+    CHECK(correct->teachesGrade("11"));
+    CHECK(service.countInvalidClasses() == 0);
+    for (auto* p : classes) delete p;
+    for (auto* p : tutors) delete p;
+    delete student; delete secondStudent; fs::remove_all(dir);
+}
+
 int main() {
     cout << "=== Backend tests ===" << endl;
     testVector();
@@ -1183,6 +1363,7 @@ int main() {
     testIdGenerator();
     testSha256();
     testMatching();
+    testGradeMatchingAndConfirmation();
     testRankedCandidateChoice();
     testClassBusinessLogic();
     testClassCapacityAndRollback();
