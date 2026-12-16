@@ -1,0 +1,25 @@
+SV001|Nguyen Minh Anh|0905123456|Hai Chau|Nam|10/05/2010|10|Toan,Ly|T2,T4,T6|Trung Binh|Khong|200000|Can gia su kien nhan|true
+SV002|Tran Van Bao|0905222333|Thanh Khe|Nu|12/11/2011|11|Ly,Hoa|T3,T5|Gioi|Khong|250000|Muon giao vien co kinh nghiem|true
+SV003|Le Thi Lan|0905333444|Lien Chieu|Nu|08/07/2012|12|Toan,Van|T2,T5,T7|Trung Binh|Co|300000|Yeu cau gioi tinh nu|true
+SV004|Pham Gia Han|0905700237|Hai Chau|Nu|20/03/2010|10|Toan,Anh|T2,T4|Kha|Khong|220000|Can on thi vao lop 10 chuyen|true
+SV005|Vo Hoang Nam|0905700374|Thanh Khe|Nam|14/08/2009|11|Ly,Hoa|T3,T5,T7|Trung Binh|Khong|230000|Mat goc Hoa huu co|true
+SV006|Dang Thu Trang|0905700511|Lien Chieu|Nu|02/01/2008|12|Toan,Van|T2,T6|Gioi|Khong|300000|On thi THPT Quoc Gia|true
+SV007|Bui Quang Minh|0905700648|Son Tra|Nam|19/06/2012|9|Toan,Ly|T2,T4,T6|Trung Binh|Co|180000|Hoc cham, can kien nhan|true
+SV008|Ngo Khanh Linh|0905700785|Ngu Hanh Son|Nu|30/09/2011|10|Van,Anh|T3,T5|Kha|Khong|200000|Luyen viet van nghi luan|true
+SV009|Huynh Duc Anh|0905700922|Cam Le|Nam|11/11/2010|11|Toan,Ly,Hoa|T2,T5,T7|Gioi|Khong|280000|Muon hoc nang cao|true
+SV010|Truong My Duyen|0905701059|Hoa Vang|Nu|25/04/2013|8|Toan,Anh|T4,T6|Trung Binh|Khong|160000|Yeu cau gia su nu|true
+SV011|Do Tuan Kiet|0905701196|Hai Chau|Nam|07/02/2007|12|Toan,Ly,Hoa|T3,T5,T7|Kha|Khong|320000|Luyen de khoi A|false
+SV012|Ly Bao Ngoc|0905701333|Thanh Khe|Nu|16/12/2012|9|Toan,Van,Anh|T2,T5|Gioi|Khong|190000|Luyen thi vao lop 10|true
+SV013|Phan Minh Tri|0905701470|Lien Chieu|Nam|03/05/2014|7|Toan,Anh|T3,T7|Trung Binh|Co|150000|Can gia su vui ve, nhe nhang|false
+SV014|Nguyen Thanh Tam|0905701607|Son Tra|Nu|22/10/2009|11|Hoa,Sinh|T2,T4,T6|Kha|Khong|240000|Muon cai thien diem Hoa|true
+SV015|Tran Hai Dang|0905701744|Ngu Hanh Son|Nam|09/07/2010|10|Toan,Ly|T4,T6,T7|Yeu|Khong|170000|Mat can ban, can on lai kien thuc|false
+SV016|Le Phuong Thao|0905701881|Cam Le|Nu|28/01/2011|10|Anh,Van|T2,T6|Gioi|Khong|210000|Luyen IELTS 6.0|false
+SV017|Hoang Van Long|0905702018|Hoa Vang|Nam|13/03/2008|12|Toan,Anh|T3,T5,T7|Kha|Khong|290000|Can tang toc truoc ky thi|false
+SV018|Dinh Thi Mai|0905702155|Hai Chau|Nu|05/09/2013|8|Van,Anh|T2,T4|Trung Binh|Khong|155000|Cai thien ky nang lam bai|false
+SV019|Mai Quoc Viet|0905702292|Thanh Khe|Nam|21/06/2015|6|Toan,Anh|T5,T7|Kha|Khong|140000|Hoc he, gia su tai nha|false
+SV020|Cao Ngoc Han|0905702429|Lien Chieu|Nu|17/08/2011|10|Toan,Hoa|T3,T6|Trung Binh|Khong|200000|Gia su co kinh nghiem day chuyen|false
+SV021|a|097888888||Nam|25/12/2008|7|Lý|T2,T4,T6|Trung Bình|Khong|200000||true
+SV022|b|099999999||Nam|11/11/2009|11|Toán,Lý|T2,T4,T6|Trung Bình|Khong|200000||false
+SV023|c|077777777||Nam|22/12/2009|10|Lý,Anh|T2,T4,T6|Trung Bình|Khong|200000||false
+SV024|c|099999999||Nam|11/11/2008|10|Toán,Văn|T2,T4,T6|Trung Bình|Khong|200000||false
+SV025|Nguyen Van E|0932421698|Thanh Khê|Nam|15/05/2016|6|Toán|T5, T7|Khá|Khong|220000||false
