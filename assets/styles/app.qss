@@ -3,25 +3,25 @@
 }
 
 QMainWindow {
-    background-color: #EAF1FF;
+    background-color: #F4F7FC;
 }
 
 QScrollBar:vertical {
     border: none;
-    background: #EEF2FC;
+    background: #F2F5FA;
     width: 8px;
     border-radius: 4px;
     margin: 0px 0px 0px 0px;
 }
 
 QScrollBar::handle:vertical {
-    background: #C9D8FF;
+    background: #CBD7E8;
     min-height: 25px;
     border-radius: 4px;
 }
 
 QScrollBar::handle:vertical:hover {
-    background: #8AA9FF;
+    background: #93ABC9;
 }
 
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
@@ -30,32 +30,32 @@ QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
 
 QScrollBar:horizontal {
     border: none;
-    background: #EEF2FC;
+    background: #F2F5FA;
     height: 8px;
     border-radius: 4px;
 }
 
 QScrollBar::handle:horizontal {
-    background: #C9D8FF;
+    background: #CBD7E8;
     min-width: 25px;
     border-radius: 4px;
 }
 
 QScrollBar::handle:horizontal:hover {
-    background: #8AA9FF;
+    background: #93ABC9;
 }
 
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
     width: 0px;
 }
 
-/* ---- TutorHub style additions ---- */
+
 QLabel {
     background: transparent;
 }
 
 QToolTip {
-    background-color: #0A2380;
+    background-color: #14274B;
     color: #FFFFFF;
     border: none;
     border-radius: 6px;
@@ -63,11 +63,11 @@ QToolTip {
 }
 
 QMessageBox, QDialog {
-    background-color: #EAF1FF;
+    background-color: #F4F7FC;
 }
 
 QMessageBox QLabel {
-    color: #0F1E4A;
+    color: #14274B;
     font-size: 13px;
 }
 
@@ -78,23 +78,36 @@ QMessageBox QPushButton, QDialogButtonBox QPushButton {
     border-radius: 6px;
     font-weight: 700;
     color: #FFFFFF;
-    background-color: qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #1FC8FF,stop:1 #2F6BFF);
+    background-color: #2959DA;
 }
 
 QMessageBox QPushButton:hover, QDialogButtonBox QPushButton:hover {
-    background-color: qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #12B4EE,stop:1 #2459F0);
+    background-color: #2049B8;
 }
 
 QComboBox QAbstractItemView {
     background: #FFFFFF;
     border: 1px solid #D9E1F6;
     selection-background-color: #E6EEFF;
-    selection-color: #0F1E4A;
+    selection-color: #14274B;
     outline: none;
 }
 
-QCheckBox::indicator:checked {
-    background-color: #8AA9FF;
-    border: 1px solid #8AA9FF;
-    border-radius: 3px;
+QComboBox::drop-down, QDateEdit::drop-down {
+    border: none;
+    width: 22px;
+}
+
+QComboBox QAbstractItemView::item {
+    padding: 5px 8px;
+}
+
+QScrollBar::add-page, QScrollBar::sub-page {
+    background: transparent;
+}
+
+QComboBox::down-arrow, QDateEdit::down-arrow {
+    image: url(:/ui/chevron.xpm);
+    width: 12px;
+    height: 7px;
 }

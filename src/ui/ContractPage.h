@@ -8,48 +8,55 @@
 #include <QComboBox>
 #include <QLabel>
 #include <QPushButton>
+#include <QVector>
 
-// Independent Qt panel. Its only write path is ContractService, never the PBL
-// archive's global mutable lists or its hard-coded Windows file locations.
+using namespace std;
+
+// Giao diện dùng ContractService để kiểm tra và lưu hợp đồng, khoản thu.
 class ContractPage : public QWidget {
 public:
     ContractPage(Vector<Student*>& students, Vector<Tutor*>& tutors,
                  Vector<TutoringClass*>& classes, QWidget* parent = nullptr);
     void refresh();
-    int contractCount() const;
-    std::int64_t totalPaid() const;
-    std::int64_t paidThisMonth(int year, int month) const;
-    std::int64_t monthlyRevenue(int year, int month) const;
+    void openForClass(string classId);
+    int contractCount();
+    int activeContractCount();
+    int64_t totalPaid();
+    int64_t paidThisMonth(int year, int month);
+    int64_t monthlyRevenue(int year, int month);
 
 private:
-    void renderTables();
-    void editContract(bool creating);
+    void renderTables(bool firstPage = false);
+    void resetFilters();
+    void focusContract(string id);
+    void editContract(bool creating, string classId = {});
     void recordPayment();
     void viewDetails();
+    QString contractHtml(const ContractRecord& record);
     void exportPdf();
     void deleteContract();
     void cancelContract();
-    void updateSelectionActions();
-    const ContractRecord* selected() const;
-    QString studentLabel(const ContractRecord& record) const;
-    QString tutorLabel(const ContractRecord& record) const;
-    QString entityName(const ContractRecord& record) const;
-    QString contractTypeTitle(const std::string& type) const;
-    QTableWidget* createTable();
+    QWidget* rowActions(int row, const ContractRecord& record, int64_t paid);
+    const ContractRecord* selected();
+    QString studentLabel(const ContractRecord& record);
+    QString tutorLabel(const ContractRecord& record);
 
     Vector<Student*>& students_;
     Vector<Tutor*>& tutors_;
     Vector<TutoringClass*>& classes_;
     ContractService service_;
     QTableWidget* table_ = nullptr;
-    QLineEdit* search_ = nullptr;
-    QComboBox* paymentState_ = nullptr;
-    QLabel* summary_ = nullptr;
+    QComboBox* contractFilter_ = nullptr;
+    QComboBox* classFilter_ = nullptr;
+    QLineEdit* studentFilter_ = nullptr;
+    QLineEdit* tutorFilter_ = nullptr;
+    QComboBox* validity_ = nullptr;
+    QComboBox* paymentFilter_ = nullptr;
+    QVector<QPushButton*> tabs_;
+    QLabel* total_ = nullptr;
+    QLabel* active_ = nullptr;
+    QLabel* collected_ = nullptr;
+    QLabel* outstanding_ = nullptr;
+    QLabel* empty_ = nullptr;
     QPushButton* add_ = nullptr;
-    QPushButton* edit_ = nullptr;
-    QPushButton* detail_ = nullptr;
-    QPushButton* pay_ = nullptr;
-    QPushButton* pdf_ = nullptr;
-    QPushButton* cancel_ = nullptr;
-    QPushButton* remove_ = nullptr;
 };

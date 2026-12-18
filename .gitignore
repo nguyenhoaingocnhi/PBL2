@@ -17,3 +17,5 @@ compile_commands.json
 
 *.tmp
 *.bak
+data/.tutorflow.lock
+__pycache__/

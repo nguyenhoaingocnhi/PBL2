@@ -6,10 +6,8 @@
   <file alias="book-open.png">assets/lucide/book-open.png</file>
   <file alias="file-text.png">assets/lucide/file-text.png</file>
   <file alias="chart-column.png">assets/lucide/chart-column.png</file>
-  <file alias="bell.png">assets/lucide/bell.png</file>
   <file alias="user-round.png">assets/lucide/user-round.png</file>
   <file alias="user-round-plus.png">assets/lucide/user-round-plus.png</file>
-  <file alias="book-plus.png">assets/lucide/book-plus.png</file>
   <file alias="handshake.png">assets/lucide/handshake.png</file>
   <file alias="inbox.png">assets/lucide/inbox.png</file>
   <file alias="eye.png">assets/lucide/eye.png</file>
@@ -21,10 +19,15 @@
   <file alias="lightbulb.png">assets/lucide/lightbulb.png</file>
   <file alias="refresh-cw.png">assets/lucide/refresh-cw.png</file>
   <file alias="wallet.png">assets/lucide/wallet.png</file>
-  <file alias="settings.png">assets/lucide/settings.png</file>
   <file alias="log-out.png">assets/lucide/log-out.png</file>
   <file alias="phone.png">assets/lucide/phone.png</file>
   <file alias="hand.png">assets/lucide/hand.png</file>
-  <file alias="book-check.png">assets/lucide/book-check.png</file>
   <file alias="check.png">assets/lucide/check.png</file>
+</qresource>
+<qresource prefix="/login">
+  <file alias="login_bg.png">assets/login/login_bg.png</file>
+  <file alias="check.png">assets/login/check.png</file>
+</qresource>
+<qresource prefix="/ui">
+  <file alias="chevron.xpm">assets/styles/chevron.xpm</file>
 </qresource></RCC>

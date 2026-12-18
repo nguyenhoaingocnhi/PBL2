@@ -1,16 +1,25 @@
 #include "Person.h"
 
+#include "TextUtils.h"
+
+#include <sstream>
+
 using namespace std;
 
-Person::Person() = default;
+Person::Person(PersonInfo info) : info_(info) {}
 
-Person::Person(string personID,
-               string fullName,
-               string phone,
-               string address,
-               string gender,
-               string dateOfBirth)
-    : info_{personID, fullName, phone, address, gender, dateOfBirth} {}
+string Person::personalFields() {
+    using TextUtils::cleanField;
+
+    ostringstream row;
+    row << cleanField(info_.personID) << '|'
+        << cleanField(info_.fullName) << '|'
+        << cleanField(info_.phone) << '|'
+        << cleanField(info_.address) << '|'
+        << cleanField(info_.gender) << '|'
+        << cleanField(info_.dateOfBirth);
+    return row.str();
+}
 
 string Person::getPersonID() {
     return info_.personID;
@@ -44,18 +53,18 @@ void Person::setFullName(string name) {
     info_.fullName = name;
 }
 
-void Person::setPhone(string phoneValue) {
-    info_.phone = phoneValue;
+void Person::setPhone(string phone) {
+    info_.phone = phone;
 }
 
-void Person::setAddress(string addressValue) {
-    info_.address = addressValue;
+void Person::setAddress(string address) {
+    info_.address = address;
 }
 
-void Person::setGender(string genderValue) {
-    info_.gender = genderValue;
+void Person::setGender(string gender) {
+    info_.gender = gender;
 }
 
-void Person::setDateOfBirth(string dob) {
-    info_.dateOfBirth = dob;
+void Person::setDateOfBirth(string dateOfBirth) {
+    info_.dateOfBirth = dateOfBirth;
 }

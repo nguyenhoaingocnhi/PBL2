@@ -1,0 +1,197 @@
+#include "ScheduleUtils.h"
+
+#include "Algorithms.h"
+#include "TextUtils.h"
+#include <algorithm>
+#include <cctype>
+
+using namespace std;
+
+namespace ScheduleUtils {
+namespace {
+int parseClock(string clock) {
+    if (clock.size() != 5 || clock[2] != ':') {
+        return -1;
+    }
+    for (int i : {0, 1, 3, 4}) {
+        if (clock[i] < '0' || clock[i] > '9') {
+            return -1;
+        }
+    }
+    int hour = (clock[0] - '0') * 10 + (clock[1] - '0');
+    int minute = (clock[3] - '0') * 10 + (clock[4] - '0');
+    return hour < 24 && minute < 60 ? hour * 60 + minute : -1;
+}
+
+string formatClock(int minutes) {
+    auto twoDigits = [](int value) { return (value < 10 ? "0" : "") + to_string(value); };
+    return twoDigits(minutes / 60) + ":" + twoDigits(minutes % 60);
+}
+
+const Slot* findDay(const Vector<Slot>& entries, string day) {
+    for (auto& entry : entries) {
+        if (entry.day == day) {
+            return &entry;
+        }
+    }
+    return nullptr;
+}
+} // namespace
+
+string canonical(string day) {
+    string s = TextUtils::normalize(day);
+    return s == "chu nhat" || s == "t8" ? "cn" : s;
+}
+
+bool validDay(string day) {
+    string s = canonical(day);
+    return s == "cn" || (s.size() == 2 && s[0] == 't' && s[1] >= '2' && s[1] <= '7');
+}
+
+bool contains(const Vector<string>& days, string day) {
+    string key = canonical(day);
+    for (auto& entry : days) {
+        if (entry == key) {
+            return true;
+        }
+    }
+    return false;
+}
+
+Vector<Slot> parseSlots(string text) {
+    Vector<Slot> result;
+    auto parts = TextUtils::splitTrimmed(text, ',');
+    // Đếm dấu phẩy để phát hiện cả mục rỗng bị bỏ qua khi tách lịch.
+    if (parts.size() != 1 + static_cast<size_t>(count(text.begin(), text.end(), ','))) {
+        return {};
+    }
+    for (auto& part : parts) {
+        Slot entry;
+        if (part.find(':') == string::npos) {
+            entry.day = canonical(part);
+        } else {
+            size_t sep = part.find_last_of(" \t");
+            if (sep == string::npos) {
+                return {};
+            }
+            entry.day = canonical(part.substr(0, sep));
+            string range = part.substr(sep + 1);
+            if (range.size() != 11 || range[5] != '-') {
+                return {};
+            }
+            entry.start = parseClock(range.substr(0, 5));
+            entry.end = parseClock(range.substr(6));
+            if (entry.start < 0 || entry.start >= entry.end) {
+                return {};
+            }
+            entry.hasTime = true;
+        }
+        if (!validDay(entry.day) || findDay(result, entry.day)) {
+            return {};
+        }
+        result.push_back(entry);
+    }
+    return result;
+}
+
+string formatSlot(Slot slot) {
+    for (char& ch : slot.day) {
+        ch = static_cast<char>(toupper(static_cast<unsigned char>(ch)));
+    }
+    if (!slot.hasTime) {
+        return slot.day;
+    }
+    return slot.day + " " + formatClock(slot.start) + "-" + formatClock(slot.end);
+}
+
+Vector<string> parse(string text) {
+    Vector<string> days;
+    for (auto& entry : parseSlots(text)) {
+        days.push_back(entry.day);
+    }
+    return days;
+}
+
+bool valid(string value, bool mayBeEmpty) {
+    return TextUtils::trim(value).empty() ? mayBeEmpty : !parseSlots(value).empty();
+}
+
+Vector<Slot> commonSlots(string left, string right) {
+    Vector<Slot> result;
+    auto rightSlots = parseSlots(right);
+    for (auto& first : parseSlots(left)) {
+        auto* second = findDay(rightSlots, first.day);
+        if (!second) {
+            continue;
+        }
+        int start = max(first.start, second->start);
+        int end = min(first.end, second->end);
+        if (start < end) {
+            result.push_back({first.day, start, end, first.hasTime || second->hasTime});
+        }
+    }
+    return result;
+}
+
+int overlapCount(string left, string right) {
+    return static_cast<int>(commonSlots(left, right).size());
+}
+
+bool intersects(string left, string right) {
+    return overlapCount(left, right) > 0;
+}
+
+bool isSubset(string requested, string availability) {
+    return isSubset(requested, parseSlots(availability));
+}
+
+bool isSubset(string requested, const Vector<Slot>& availability) {
+    auto required = parseSlots(requested);
+    if (required.empty()) {
+        return false;
+    }
+    for (auto& entry : required) {
+        auto* allowed = findDay(availability, entry.day);
+        // Với lớp có giờ cụ thể, cả buổi phải nằm trong khoảng thời gian rảnh.
+        if (!allowed || (entry.hasTime && (entry.start < allowed->start || entry.end > allowed->end))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+Vector<string> freeSlots(const Vector<Slot>& requested, Vector<Slot> busy) {
+    mergeSort(busy, [](Slot& a, Slot& b) { return a.start < b.start; });
+    Vector<string> result;
+    for (auto& window : requested) {
+        // Xét lần lượt các khoảng trống trước, giữa và sau các buổi đã xếp.
+        int cursor = window.start;
+        Slot best{window.day, 0, 0, true};
+        auto considerGap = [&](int end) {
+            if (end - cursor > best.end - best.start) {
+                best.start = cursor;
+                best.end = end;
+            }
+        };
+        for (auto& booking : busy) {
+            if (booking.start >= window.end || cursor >= window.end) {
+                break;
+            }
+            if (booking.day != window.day || booking.end <= cursor) {
+                continue;
+            }
+            considerGap(booking.start);
+            cursor = booking.end;
+        }
+        considerGap(window.end);
+        if (best.start == best.end) {
+            continue;
+        }
+        if (best.start == window.start && best.end == window.end) {
+            best.hasTime = window.hasTime;
+        }
+        result.push_back(formatSlot(best));
+    }
+    return result;
+}
+} // namespace ScheduleUtils

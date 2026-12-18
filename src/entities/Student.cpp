@@ -1,65 +1,56 @@
 #include "Student.h"
 
-#include "TextUtils.h"
+#include "AreaUtils.h"
 #include "SubjectUtils.h"
+#include "TextUtils.h"
 
 #include <iostream>
 #include <sstream>
 
 using namespace std;
 
-Student::Student() = default;
+Student::Student(PersonInfo info, StudentProfile profile)
+    : Person(info), profile_(profile) {
+    setArea(profile.area);
+}
 
-Student::Student(string personID,
-                 string fullName,
-                 string phone,
-                 string address,
-                 string gender,
-                 string dateOfBirth,
-                 string grade,
-                 Vector<string> needSubjects,
-                 string availableSchedule,
-                 string learningLevel,
-                 string preferredTutorGender,
-                 string budgetPerHour,
-                 string notes,
-                 bool isMatched,
-                 Vector<string> enrolledClasses)
-    : Person(personID, fullName, phone, address, gender, dateOfBirth),
-      profile_{grade, needSubjects, availableSchedule, learningLevel,
-               preferredTutorGender, budgetPerHour, notes, isMatched, enrolledClasses} {}
+Student::Student(string personID, string fullName, string phone,
+                 string address, string gender, string dateOfBirth,
+                 string grade, Vector<string> needSubjects,
+                 string availableSchedule, string learningLevel,
+                 string preferredTutorGender, string budgetPerHour,
+                 string notes, bool isMatched, Vector<string> enrolledClasses)
+    : Student({personID, fullName, phone, address, gender, dateOfBirth},
+              {grade, needSubjects, availableSchedule, learningLevel, preferredTutorGender,
+               budgetPerHour, notes, isMatched, enrolledClasses, {}}) {}
 
 void Student::displayInfo() {
     cout << "Student: " << getPersonID() << " - " << getFullName() << endl;
 }
 
 string Student::toString() {
-    // Thứ tự cột phải khớp với FileManager::loadStudents.
-    ostringstream oss;
-    oss << TextUtils::cleanField(getPersonID()) << "|" << TextUtils::cleanField(getFullName()) << "|"
-        << TextUtils::cleanField(getPhone()) << "|"
-        << TextUtils::cleanField(getAddress()) << "|" << TextUtils::cleanField(getGender()) << "|"
-        << TextUtils::cleanField(getDateOfBirth()) << "|"
-        << TextUtils::cleanField(profile_.grade) << "|";
+    using TextUtils::cleanField;
 
-    for (size_t i = 0; i < profile_.needSubjects.size(); ++i) {
-        if (i > 0) oss << ",";
-        oss << TextUtils::cleanField(profile_.needSubjects[i]);
-    }
-
-    oss << "|" << TextUtils::cleanField(profile_.availableSchedule) << "|"
-        << TextUtils::cleanField(profile_.learningLevel) << "|"
-        << TextUtils::cleanField(profile_.preferredTutorGender) << "|"
-        << TextUtils::cleanField(profile_.budgetPerHour) << "|"
-        << TextUtils::cleanField(profile_.notes) << "|" << (profile_.isMatched ? "true" : "false");
-    return oss.str();
+    // Danh sách lớp được tính từ class.txt khi đồng bộ hồ sơ.
+    ostringstream row;
+    row << personalFields() << '|'
+        << cleanField(profile_.grade) << '|'
+        << TextUtils::joinList(profile_.needSubjects) << '|'
+        << cleanField(profile_.availableSchedule) << '|'
+        << cleanField(profile_.learningLevel) << '|'
+        << cleanField(profile_.preferredTutorGender) << '|'
+        << cleanField(profile_.budgetPerHour) << '|'
+        << cleanField(profile_.notes) << '|'
+        << (profile_.isMatched ? "true" : "false")
+        << "|area=" << cleanField(profile_.area);
+    return row.str();
 }
 
 string Student::getGrade() {
     return profile_.grade;
 }
 
-Vector<string>& Student::getNeedSubjects() {
+Vector<string> Student::getNeedSubjects() {
     return profile_.needSubjects;
 }
 
@@ -87,24 +78,12 @@ bool Student::getIsMatched() {
     return profile_.isMatched;
 }
 
-Vector<string>& Student::getEnrolledClasses() {
+Vector<string> Student::getEnrolledClasses() {
     return profile_.enrolledClasses;
 }
 
-string Student::getPhoneNumber() {
-    return getPhone();
-}
-
-string Student::getAcademicPerformance() {
-    return getLearningLevel();
-}
-
-void Student::setPhoneNumber(string value) {
-    setPhone(value);
-}
-
-void Student::setAcademicPerformance(string value) {
-    setLearningLevel(value);
+string Student::getArea() {
+    return profile_.area;
 }
 
 void Student::setGrade(string value) {
@@ -113,7 +92,7 @@ void Student::setGrade(string value) {
 
 void Student::setNeedSubjects(Vector<string> value) {
     profile_.needSubjects.clear();
-    registerMultipleSubjects(value);  // remove duplicates across case / Vietnamese accents
+    registerMultipleSubjects(value);
 }
 
 void Student::setAvailableSchedule(string value) {
@@ -144,29 +123,30 @@ void Student::setEnrolledClasses(Vector<string> value) {
     profile_.enrolledClasses = value;
 }
 
-// 1 sinh viên có thể đăng ký thêm môn học
+void Student::setArea(string value) {
+    profile_.area = AreaUtils::canonical(value);
+}
+
 void Student::registerSubject(string subject) {
-    subject = TextUtils::trim(subject);
-    const string normalized = SubjectUtils::canonical(subject);
-    if (normalized.empty()) return;
-    for (size_t i = 0; i < profile_.needSubjects.size(); ++i) {
-        if (SubjectUtils::canonical(profile_.needSubjects[i]) == normalized) return;
+    string name = TextUtils::trim(subject);
+
+    // "Lý" và "Vật lý" là một môn. Giữ cách viết đầu tiên để hiển thị.
+    if (SubjectUtils::canonical(name).empty() || SubjectUtils::contains(profile_.needSubjects, name)) {
+        return;
     }
-    profile_.needSubjects.push_back(subject);
+    profile_.needSubjects.push_back(name);
 }
 
-// 1 sinh viên có thể đăng ký nhiều môn học cùng lúc
 void Student::registerMultipleSubjects(Vector<string> subjects) {
-    for (auto& subj : subjects) {
-        registerSubject(subj);
+    for (auto& subject : subjects) {
+        registerSubject(subject);
     }
 }
 
-// Hủy đăng ký môn học
 bool Student::unregisterSubject(string subject) {
-    const string normalized = SubjectUtils::canonical(subject);
+    string key = SubjectUtils::canonical(subject);
     for (size_t i = 0; i < profile_.needSubjects.size(); ++i) {
-        if (SubjectUtils::canonical(profile_.needSubjects[i]) == normalized) {
+        if (SubjectUtils::canonical(profile_.needSubjects[i]) == key) {
             profile_.needSubjects.erase(i);
             return true;
         }
@@ -174,6 +154,10 @@ bool Student::unregisterSubject(string subject) {
     return false;
 }
 
-Vector<string>& Student::getRegisteredSubjects() {
-    return profile_.needSubjects;
+Vector<string> Student::getRegisteredSubjects() {
+    return getNeedSubjects();
+}
+
+void Student::addEnrolledClass(string classID) {
+    profile_.enrolledClasses.push_back(classID);
 }

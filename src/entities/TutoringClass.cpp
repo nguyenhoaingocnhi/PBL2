@@ -1,62 +1,93 @@
 #include "TutoringClass.h"
 
+#include "TextUtils.h"
+
+#include <sstream>
+
 using namespace std;
 
-TutoringClass::TutoringClass() = default;
+TutoringClass::TutoringClass(TutoringClassData data) : data_(data) {}
 
-TutoringClass::TutoringClass(string classID,
-                             string studentID,
-                             string tutorID,
-                             string subject,
-                             string schedule,
-                             string startDate,
-                             string status,
-                             string ratePerHour,
-                             string createdAt,
-                             string updatedAt, string grade, string gradeException,
-                             string tutorConsent)
-    : data_{classID, studentID, tutorID, subject, schedule, startDate,
-            status, ratePerHour, createdAt, updatedAt, grade, gradeException,
-            tutorConsent} {}
+TutoringClass::TutoringClass(string classID, string studentID, string tutorID,
+                             string subject, string schedule, string startDate,
+                             string status, string ratePerHour, string createdAt,
+                             string updatedAt, string grade,
+                             string gradeException, string tutorConsent)
+    : data_{classID, studentID, tutorID, subject, schedule, startDate, status, ratePerHour,
+            createdAt, updatedAt, grade, gradeException, tutorConsent} {}
 
-string TutoringClass::getClassID() const {
+bool TutoringClass::validStatus(string status) {
+    return status == OPEN || status == COMPLETED;
+}
+
+string TutoringClass::toString() {
+    using TextUtils::cleanField;
+
+    ostringstream row;
+    row << cleanField(data_.classID) << '|'
+        << cleanField(data_.studentID) << '|'
+        << cleanField(data_.tutorID) << '|'
+        << cleanField(data_.subject) << '|'
+        << cleanField(data_.schedule) << '|'
+        << cleanField(data_.startDate) << '|'
+        << cleanField(data_.status) << '|'
+        << cleanField(data_.ratePerHour) << '|'
+        << cleanField(data_.createdAt) << '|'
+        << cleanField(data_.updatedAt) << '|'
+        << data_.grade << '|' << data_.gradeException << '|' << data_.tutorConsent;
+    return row.str();
+}
+
+string TutoringClass::getClassID() {
     return data_.classID;
 }
 
-string TutoringClass::getStudentID() const {
+string TutoringClass::getStudentID() {
     return data_.studentID;
 }
 
-string TutoringClass::getTutorID() const {
+string TutoringClass::getTutorID() {
     return data_.tutorID;
 }
 
-string TutoringClass::getSubject() const {
+string TutoringClass::getSubject() {
     return data_.subject;
 }
 
-string TutoringClass::getSchedule() const {
+string TutoringClass::getSchedule() {
     return data_.schedule;
 }
 
-string TutoringClass::getStartDate() const {
+string TutoringClass::getStartDate() {
     return data_.startDate;
 }
 
-string TutoringClass::getStatus() const {
+string TutoringClass::getStatus() {
     return data_.status;
 }
 
-string TutoringClass::getRatePerHour() const {
+string TutoringClass::getRatePerHour() {
     return data_.ratePerHour;
 }
 
-string TutoringClass::getCreatedAt() const {
+string TutoringClass::getCreatedAt() {
     return data_.createdAt;
 }
 
-string TutoringClass::getUpdatedAt() const {
+string TutoringClass::getUpdatedAt() {
     return data_.updatedAt;
+}
+
+string TutoringClass::getGrade() {
+    return data_.grade;
+}
+
+string TutoringClass::getGradeException() {
+    return data_.gradeException;
+}
+
+string TutoringClass::getTutorConsent() {
+    return data_.tutorConsent;
 }
 
 void TutoringClass::setClassID(string value) {
@@ -99,9 +130,14 @@ void TutoringClass::setUpdatedAt(string value) {
     data_.updatedAt = value;
 }
 
-string TutoringClass::getGrade() const { return data_.grade; }
-string TutoringClass::getGradeException() const { return data_.gradeException; }
-string TutoringClass::getTutorConsent() const { return data_.tutorConsent; }
-void TutoringClass::setGrade(string value) { data_.grade = value; }
-void TutoringClass::setGradeException(string value) { data_.gradeException = value; }
-void TutoringClass::setTutorConsent(string value) { data_.tutorConsent = value; }
+void TutoringClass::setGrade(string value) {
+    data_.grade = value;
+}
+
+void TutoringClass::setGradeException(string value) {
+    data_.gradeException = value;
+}
+
+void TutoringClass::setTutorConsent(string value) {
+    data_.tutorConsent = value;
+}

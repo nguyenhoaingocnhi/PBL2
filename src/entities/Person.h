@@ -15,14 +15,6 @@ struct PersonInfo {
 
 class Person {
 public:
-    Person();
-    Person(string personID,
-           string fullName,
-           string phone,
-           string address,
-           string gender,
-           string dateOfBirth);
-
     virtual ~Person() = default;
 
     virtual void displayInfo() = 0;
@@ -40,8 +32,15 @@ public:
     void setPhone(string phone);
     void setAddress(string address);
     void setGender(string gender);
-    void setDateOfBirth(string dob);
+    void setDateOfBirth(string dateOfBirth);
 
 protected:
+    Person() = default;
+    explicit Person(PersonInfo info);
+
+    // Hai tệp học sinh và gia sư dùng chung sáu cột đầu.
+    string personalFields();
+
+private:
     PersonInfo info_;
 };

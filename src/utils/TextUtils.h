@@ -3,6 +3,7 @@
 #include "Vector.h"
 
 #include <string>
+#include <string_view>
 
 using namespace std;
 
@@ -10,24 +11,27 @@ using namespace std;
 namespace TextUtils {
 
 // Xóa khoảng trắng đầu/cuối.
-string trim(const string& s);
+string trim(string_view s);
 
 // Chuẩn hóa để so sánh: chữ thường, bỏ dấu tiếng Việt, gộp khoảng trắng.
 // Ví dụ: "  Hải  Châu " -> "hai chau", "ĐÀ NẴNG" -> "da nang".
-string normalize(const string& s);
+string normalize(string_view s);
 
 // Tách chuỗi theo ký tự phân cách; mỗi phần tử được trim, bỏ phần tử rỗng.
-Vector<string> splitTrimmed(const string& text, char delimiter);
+Vector<string> splitTrimmed(string_view text, char delimiter);
 
 // Tách rồi normalize từng phần tử (dùng cho môn học, khu vực, lịch).
-Vector<string> splitNormalized(const string& text, char delimiter);
+Vector<string> splitNormalized(string_view text, char delimiter);
 
 // Làm sạch một trường trước khi ghi vào file TXT:
 // ký tự '|' và xuống dòng sẽ phá vỡ định dạng nên bị thay thế.
-string cleanField(const string& s);
+string cleanField(string value);
+
+// Một cột có thể chứa nhiều môn, khối hoặc khu vực, cách nhau bằng dấu phẩy.
+string joinList(const Vector<string>& items);
 
 // Chuyển chuỗi sang số, trả về giá trị mặc định nếu lỗi (không ném exception).
-long long toLongLong(const string& s, long long defaultValue = 0);
-int toInt(const string& s, int defaultValue = 0);
+long long toLongLong(string s, long long defaultValue = 0);
+int toInt(string s, int defaultValue = 0);
 
 }  // namespace TextUtils

@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <exception>
 
+using namespace std;
+
 namespace TextUtils {
 
 namespace {
@@ -15,7 +17,7 @@ struct AccentGroup {
 };
 
 // Mỗi nhóm: các dạng có dấu (thường / hoa) của một chữ cái gốc.
-const AccentGroup kGroups[] = {
+constexpr AccentGroup kGroups[] = {
     {U"àáạảãâầấậẩẫăằắặẳẵ", U"ÀÁẠẢÃÂẦẤẬẨẪĂẰẮẶẲẴ", 'a'},
     {U"èéẹẻẽêềếệểễ",       U"ÈÉẸẺẼÊỀẾỆỂỄ",       'e'},
     {U"ìíịỉĩ",             U"ÌÍỊỈĨ",             'i'},
@@ -26,7 +28,7 @@ const AccentGroup kGroups[] = {
 };
 
 // Giải mã 1 ký tự UTF-8 tại vị trí i; trả về số byte đã đọc (>=1).
-size_t decodeUtf8(const string& s, size_t i, char32_t& cp) {
+size_t decodeUtf8(string_view s, size_t i, char32_t& cp) {
     unsigned char c = static_cast<unsigned char>(s[i]);
     size_t len = 1;
     if (c < 0x80) {
@@ -61,11 +63,11 @@ size_t decodeUtf8(const string& s, size_t i, char32_t& cp) {
 
 // Trả về chữ cái gốc ASCII nếu cp là chữ có dấu tiếng Việt, ngược lại 0.
 char baseLetter(char32_t cp) {
-    for (const auto& g : kGroups) {
-        for (const char32_t* p = g.lower; *p; ++p) {
+    for (auto& g : kGroups) {
+        for (auto p = g.lower; *p; ++p) {
             if (*p == cp) return g.base;
         }
-        for (const char32_t* p = g.upper; *p; ++p) {
+        for (auto p = g.upper; *p; ++p) {
             if (*p == cp) return g.base;
         }
     }
@@ -74,14 +76,14 @@ char baseLetter(char32_t cp) {
 
 }  // namespace
 
-string trim(const string& s) {
+string trim(string_view s) {
     size_t start = s.find_first_not_of(" \r\n\t");
     if (start == string::npos) return "";
     size_t end = s.find_last_not_of(" \r\n\t");
-    return s.substr(start, end - start + 1);
+    return string(s.substr(start, end - start + 1));
 }
 
-string normalize(const string& s) {
+string normalize(string_view s) {
     string out;
     out.reserve(s.size());
     bool pendingSpace = false;
@@ -123,7 +125,7 @@ string normalize(const string& s) {
     return out;
 }
 
-Vector<string> splitTrimmed(const string& text, char delimiter) {
+Vector<string> splitTrimmed(string_view text, char delimiter) {
     Vector<string> result;
     string current;
     for (size_t i = 0; i <= text.size(); ++i) {
@@ -138,7 +140,7 @@ Vector<string> splitTrimmed(const string& text, char delimiter) {
     return result;
 }
 
-Vector<string> splitNormalized(const string& text, char delimiter) {
+Vector<string> splitNormalized(string_view text, char delimiter) {
     Vector<string> result;
     Vector<string> parts = splitTrimmed(text, delimiter);
     for (size_t i = 0; i < parts.size(); ++i) {
@@ -148,28 +150,38 @@ Vector<string> splitNormalized(const string& text, char delimiter) {
     return result;
 }
 
-string cleanField(const string& s) {
-    string out = s;
-    for (size_t i = 0; i < out.size(); ++i) {
-        if (out[i] == '|') out[i] = '/';
-        else if (out[i] == '\n' || out[i] == '\r') out[i] = ' ';
+string cleanField(string value) {
+    for (size_t i = 0; i < value.size(); ++i) {
+        if (value[i] == '|') value[i] = '/';
+        else if (value[i] == '\n' || value[i] == '\r') value[i] = ' ';
     }
-    return out;
+    return value;
 }
 
-long long toLongLong(const string& s, long long defaultValue) {
+string joinList(const Vector<string>& items) {
+    string result;
+    for (size_t i = 0; i < items.size(); ++i) {
+        if (i > 0) {
+            result += ',';
+        }
+        result += cleanField(items[i]);
+    }
+    return result;
+}
+
+long long toLongLong(string s, long long defaultValue) {
     try {
         size_t pos = 0;
         string t = trim(s);
         if (t.empty()) return defaultValue;
         long long v = stoll(t, &pos);
         return pos == t.size() ? v : defaultValue;
-    } catch (const exception&) {
+    } catch (exception&) {
         return defaultValue;
     }
 }
 
-int toInt(const string& s, int defaultValue) {
+int toInt(string s, int defaultValue) {
     long long v = toLongLong(s, defaultValue);
     if (v > 2147483647LL || v < -2147483647LL) return defaultValue;
     return static_cast<int>(v);

@@ -9,7 +9,7 @@
 // Lightweight, non-modal feedback. Critical data errors and destructive
 // confirmations deliberately remain modal QMessageBoxes.
 namespace UiFeedback {
-inline void notify(QWidget* origin, const QString& message, bool success = true) {
+inline void notify(QWidget* origin, QString message, bool success = true) {
     if (!origin) return;
     QWidget* host = origin->window();
     if (!host) return;
@@ -31,14 +31,14 @@ inline void notify(QWidget* origin, const QString& message, bool success = true)
         : QStringLiteral("QLabel#tutorfFeedbackToast {background:#FFF1F0;color:#A92B33;"
                          "border:1px solid #F2BAC0;border-radius:9px;padding:10px 16px;"
                          "font-size:12px;font-weight:600;}"));
-    const int width = qMin(420, qMax(250, host->width() - 48));
+    int width = qMin(420, qMax(250, host->width() - 48));
     toast->setFixedWidth(width);
     toast->adjustSize();
     toast->move(qMax(12, host->width() - toast->width() - 24),
                 qMax(12, host->height() - toast->height() - 24));
     toast->show();
     toast->raise();
-    const int serial = toast->property("toastSerial").toInt() + 1;
+    int serial = toast->property("toastSerial").toInt() + 1;
     toast->setProperty("toastSerial", serial);
     QPointer<QLabel> safeToast(toast);
     QTimer::singleShot(3500, toast, [safeToast, serial]() {
@@ -47,7 +47,7 @@ inline void notify(QWidget* origin, const QString& message, bool success = true)
     });
 }
 
-inline void describeAction(QPushButton* button, const QString& description) {
+inline void describeAction(QPushButton* button, QString description) {
     if (!button) return;
     button->setToolTip(description);
     button->setAccessibleName(description);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cctype>
+#include <ctime>
 #include <string>
 
 using namespace std;
@@ -13,7 +14,7 @@ inline bool isLeapYear(int y) {
 }
 
 // Ngày dạng dd/MM/yyyy có hợp lệ không (kiểm tra cả số ngày trong tháng, năm nhuận).
-inline bool isValidDate(const string& s) {
+inline bool isValidDate(string s) {
     if (s.size() != 10 || s[2] != '/' || s[5] != '/') return false;
     for (size_t i = 0; i < s.size(); ++i) {
         if (i == 2 || i == 5) continue;
@@ -23,31 +24,52 @@ inline bool isValidDate(const string& s) {
     int m = stoi(s.substr(3, 2));
     int y = stoi(s.substr(6, 4));
     if (y < 1900 || y > 2100 || m < 1 || m > 12 || d < 1) return false;
-    static const int days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    static constexpr int days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
     int maxDay = days[m - 1] + ((m == 2 && isLeapYear(y)) ? 1 : 0);
     return d <= maxDay;
 }
 
-// So sánh 2 ngày hợp lệ: <0 nếu a trước b, 0 nếu bằng, >0 nếu a sau b.
-inline int compareDates(const string& a, const string& b) {
-    auto key = [](const string& s) {
-        return stoi(s.substr(6, 4)) * 10000 + stoi(s.substr(3, 2)) * 100 + stoi(s.substr(0, 2));
-    };
-    return key(a) - key(b);
+// Đưa ngày về số yyyyMMdd để so sánh theo năm, tháng rồi ngày.
+inline int dateNumber(string s) {
+    if (!isValidDate(s)) return -1;
+    return stoi(s.substr(6, 4)) * 10000 + stoi(s.substr(3, 2)) * 100 + stoi(s.substr(0, 2));
 }
 
-// Số điện thoại Việt Nam: 9-11 chữ số, bắt đầu bằng 0 (cho phép khoảng trắng, dấu chấm, gạch).
-inline bool isValidPhone(const string& s) {
+inline int localToday() {
+    auto now = time(nullptr);
+    auto* day = localtime(&now);
+    if (!day) return -1;
+    return (day->tm_year + 1900) * 10000 + (day->tm_mon + 1) * 100 + day->tm_mday;
+}
+
+inline int compareDates(string a, string b) {
+    return dateNumber(a) - dateNumber(b);
+}
+
+// Bỏ các dấu phân cách trước khi so sánh hai số điện thoại.
+inline string phoneDigits(string s) {
     string digits;
     for (char c : s) {
         if (isdigit(static_cast<unsigned char>(c))) digits.push_back(c);
-        else if (c != ' ' && c != '.' && c != '-') return false;
+        else if (c != ' ' && c != '.' && c != '-') return {};
     }
+    return digits;
+}
+
+inline bool isMobilePhone(string s) {
+    string digits = phoneDigits(s);
+    if (digits.size() != 10 || digits[0] != '0') return false;
+    return string("35789").find(digits[1]) != string::npos;
+}
+
+// Tệp cũ có cả số điện thoại 9 và 11 chữ số.
+inline bool isValidPhone(string s) {
+    string digits = phoneDigits(s);
     return digits.size() >= 9 && digits.size() <= 11 && digits[0] == '0';
 }
 
 // Số nguyên không âm (học phí, ngân sách...). Rỗng không hợp lệ.
-inline bool isNonNegativeNumber(const string& s) {
+inline bool isNonNegativeNumber(string s) {
     if (s.empty() || s.size() > 12) return false;
     for (char c : s) {
         if (!isdigit(static_cast<unsigned char>(c))) return false;

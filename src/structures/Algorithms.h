@@ -10,7 +10,7 @@ using namespace std;
 
 // Sắp xếp trộn (merge sort) ổn định, độ phức tạp O(n log n).
 // comesBefore(a, b) trả về true nếu a phải đứng trước b.
-//   Ví dụ giảm dần theo điểm: [](const X& a, const X& b){ return a.score > b.score; }
+//   Ví dụ giảm dần theo điểm: [](X& a, X& b){ return a.score > b.score; }
 template <typename T, typename Compare>
 void mergeSortRange(Vector<T>& data, Vector<T>& buffer, size_t left, size_t right, Compare& comesBefore) {
     if (right - left < 2) return;

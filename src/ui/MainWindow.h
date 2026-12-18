@@ -8,6 +8,7 @@
 #include "MatchingService.h"
 
 #include <QMainWindow>
+#include <QMap>
 #include <QStackedWidget>
 #include <QTableWidget>
 #include <QLineEdit>
@@ -18,23 +19,36 @@
 #include <QVector>
 
 class QButtonGroup;
+class QProgressBar;
 class ContractPage;
+class StatisticsView;
 
 using namespace std;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
-    explicit MainWindow(QWidget* parent = nullptr);
+    explicit MainWindow(QWidget* parent = nullptr, QString username = "admin");
     ~MainWindow() override;
 
 private:
+    QString adminName;
+    void showDailySchedule();
+    void changePassword();
+
     QStackedWidget* stackedWidget = nullptr;
     QButtonGroup* navGroup = nullptr;
     ContractPage* contractPage = nullptr;
     Vector<Student*> students;
     Vector<Tutor*> tutors;
     Vector<TutoringClass*> classes;
+    // Rebuilt from ClassService after every change. All views use the same snapshot.
+    int openClassCount = 0;
+    int fullyMatchedStudents = 0;
+    QMap<QString, QString> tutorRestrictions;
+    int receivingTutors() {
+        return static_cast<int>(tutors.size()) - static_cast<int>(tutorRestrictions.size());
+    }
     // Table references
     QTableWidget* studentTable = nullptr;
     QTableWidget* tutorTable = nullptr;
@@ -45,11 +59,13 @@ private:
     QComboBox* studentIdCombo = nullptr;
     QLineEdit *studentNameEdit = nullptr, *studentPhoneEdit = nullptr;
     QLineEdit *studentSubjectEdit = nullptr, *studentAddressEdit = nullptr;
+    QComboBox* studentAreaCombo = nullptr;
     QComboBox* studentStatusCombo = nullptr;
 
     QComboBox* tutorIdCombo = nullptr;
     QLineEdit *tutorNameEdit = nullptr, *tutorPhoneEdit = nullptr;
     QLineEdit *tutorSubjectEdit = nullptr, *tutorAddressEdit = nullptr;
+    QComboBox* tutorAreaCombo = nullptr;
     QComboBox *tutorExperienceCombo = nullptr, *tutorStatusCombo = nullptr;
 
     QComboBox* classIdCombo = nullptr;
@@ -67,18 +83,7 @@ private:
     QLabel* dashAvailTutorsLabel = nullptr;
     QLabel* dashBusyTutorsLabel = nullptr;
 
-    // Statistics Metric labels
-    QLabel* statContractsCount = nullptr;
-    QLabel* statMonthlyRevenue = nullptr;
-    QWidget* statChartRevenue = nullptr;
-    QWidget* statChartStudentSubject = nullptr;
-    QLabel* statTotalStudents = nullptr;
-    QLabel* statTotalTutors = nullptr;
-    QLabel* statAvailTutors = nullptr;
-    QLabel* statActiveClasses = nullptr;
-    QLabel* statMatchRate = nullptr;
-    QLabel* statMatchedClasses = nullptr;
-    QLabel* statPendingClasses = nullptr;
+    StatisticsView* statisticsView = nullptr;
 
     // Tutor Page summary tiles
     QLabel* tutorSumTotal = nullptr;
@@ -89,28 +94,25 @@ private:
     // Class Page summary tiles
     QLabel* classSumTotal = nullptr;
     QLabel* classSumActive = nullptr;
-    QLabel* classSumPending = nullptr;
-    QLabel* classSumNeedTutor = nullptr;
+    QLabel* classSumCompleted = nullptr;
 
     // Biểu đồ (kiểu cụ thể nằm trong MainWindow.cpp)
     QWidget* dashChartTutorSubject = nullptr;
-    QWidget* statChartMatch = nullptr;
-    QWidget* statChartClass = nullptr;
-    QWidget* statChartGrade = nullptr;
-    QWidget* statChartSubject = nullptr;
-    QWidget* statChartMonthly = nullptr;
+    QProgressBar* matchedBar = nullptr;
+    QProgressBar* availableBar = nullptr;
 
     // Student summary tiles
     QLabel* stuSumTotal = nullptr;
     QLabel* stuSumMatched = nullptr;
     QLabel* stuSumUnmatched = nullptr;
     QLabel* stuSumAvgBudget = nullptr;
-    // Thanh chào mừng và tab trạng thái
-    QVector<QLabel*> welcomeLabels;
+    // Tab trạng thái
     QVector<QPushButton*> stuTabs, tutorTabs, classTabs;
 
     // Matching UI references
     QComboBox* matchStudentCombo = nullptr;
+    QPushButton* findTutorButton = nullptr;
+    QWidget* matchDetails = nullptr;
     QListWidget* matchSubjectList = nullptr;
     QTableWidget* matchCandidatesTable = nullptr; // tutors covering selected subjects, ranked by fit
     QLabel* matchCandidatesSummary = nullptr;
@@ -119,7 +121,7 @@ private:
     QLabel* matchReqGrade = nullptr;
     QLabel* matchReqArea = nullptr;
     QLabel* matchReqBudget = nullptr;
-    QWidget* matchReqScheduleContainer = nullptr;
+    QLabel* matchReqSchedule = nullptr;
 
     // Candidate card references
     QLabel* candidateRankBadge = nullptr;
@@ -130,14 +132,12 @@ private:
     QLabel* candidateArea = nullptr;
     QLabel* candidateFee = nullptr;
     QLabel* candidateSchedule = nullptr;
-    QLabel* candidateMatchPercent = nullptr;
     QWidget* candidateDonutContainer = nullptr;
     QWidget* candidateScoreBreakdownContainer = nullptr;
     QWidget* candidateWhyContainer = nullptr;
     QPushButton* btnAcceptCandidate = nullptr;
     Student* currentMatchedStudent = nullptr;
     Tutor* currentMatchedTutor = nullptr;
-    bool currentMatchedSelectable = false;
     Vector<string> currentMatchedSubjects;
 
     // Page creation
@@ -153,9 +153,9 @@ private:
 
     // Helpers
     static QString joinStrings(Vector<string> items);
-    Student* findStudent(const string& id);
-    Tutor* findTutor(const string& id);
-    TutoringClass* findClass(const string& id);
+    Student* findStudent(string id);
+    Tutor* findTutor(string id);
+    TutoringClass* findClass(string id);
 
     // Populate & Refresh methods
     void resetStudentFilters();
@@ -165,6 +165,8 @@ private:
     void populateTutorTable();
     void populateClassTable();
     void populateDashboardRecentTable();
+    void setClassRow(QTableWidget* table, int row, TutoringClass& item);
+    QWidget* classRowActions(TutoringClass& item, bool hasTutor);
     void refreshDashboardMetrics();
     void refreshStatisticsMetrics();
     void refreshTutorSummary();
@@ -173,11 +175,12 @@ private:
     void refreshOverviewWidgets();
     void refreshAll();
     // Chuyển sang trang quản lý tương ứng, bỏ bộ lọc và chọn/cuộn tới bản ghi vừa thêm.
-    void focusNewRecord(int pageIndex, QTableWidget* table, const QString& id);
+    void focusNewRecord(int pageIndex, QTableWidget* table, QString id);
 
     // Matching methods
+    void openMatchingFor(Student* student, Vector<string> subjects = {});
     void updateMatchingStudentReqs(int studentIndex);
-    Vector<string> selectedMatchSubjects() const;
+    Vector<string> selectedMatchSubjects();
     void clearMatchingCandidates();
     void selectMatchingCandidate(int row);
     void runSmartMatching();
@@ -194,7 +197,8 @@ private:
     void onDeleteTutor(Tutor* t);
     void onViewTutor(Tutor* t);
 
-    void onAddClass();
+    bool editClassDetails(TutoringClass& candidate, Vector<string> freeSlots,
+                          bool creating);
     void onEditClass(TutoringClass* c);
     void onDeleteClass(TutoringClass* c);
 

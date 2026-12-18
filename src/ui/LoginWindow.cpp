@@ -1,322 +1,200 @@
 #include "LoginWindow.h"
-#include "MainWindow.h"
+
 #include "FileManager.h"
-#include <QCoreApplication>
-#include <QDir>
-#include <QFileInfo>
-#include <QFontMetricsF>
-#include <QLinearGradient>
-#include <QMessageBox>
+#include "MainWindow.h"
+#include "ManagementUi.h"
+
 #include <QPainter>
-#include <QPainterPath>
-#include <QPalette>
 #include <QPushButton>
 #include <QResizeEvent>
-#include <QStyle>
 #include <QSettings>
+#include <QStyle>
+
+using namespace ManagementUi;
 
 namespace {
+// Dùng chung hệ tọa độ với hình minh họa khi thay đổi kích thước cửa sổ.
+constexpr int designWidth = 1100;
+constexpr int designHeight = 694;
 
-// Kích thước ảnh thiết kế gốc: mọi toạ độ bên dưới tính theo hệ này.
-constexpr qreal kDesignW = 1578.0;
-constexpr qreal kDesignH = 996.0;
-const QRectF kCardRect(841, 88, 666, 650);
-
-// Màu sắc lấy từ bản thiết kế
-const char* kNavy      = "#141a4a";   // tiêu đề, nhãn
-const char* kMuted     = "#55648a";   // chữ phụ
-const char* kLink      = "#4b3fe8";   // liên kết
-const char* kError     = "#e0334f";
-const QColor kBorder("#dde1ee");
-
-// Tìm thư mục assets giống cách main.cpp tìm app.qss (chạy từ build/, từ thư mục dự án hoặc cạnh file exe).
-QString assetPath(const QString& relative) {
-    const QString appDir = QCoreApplication::applicationDirPath();
-    const QStringList bases = {
-        appDir + "/../assets", appDir + "/assets", appDir + "/../../assets",
-        QDir::currentPath() + "/assets", QDir::currentPath() + "/../assets"
-    };
-    for (const QString& base : bases) {
-        const QString path = base + "/" + relative;
-        if (QFileInfo::exists(path)) return QDir::cleanPath(path);
-    }
-    return QString();
-}
-
-QPixmap loadAsset(const QString& relative) {
-    const QString path = assetPath(relative);
-    return path.isEmpty() ? QPixmap() : QPixmap(path);
-}
-
-// Chữ "TutorFlow": "Tutor" màu navy đậm, "Flow" tô gradient xanh -> tím. Cỡ chữ tự co để vừa bề ngang ô.
-class WordMark : public QWidget {
+class RememberCheckBox final : public QCheckBox {
 public:
-    using QWidget::QWidget;
+    using QCheckBox::QCheckBox;
+
 protected:
-    void paintEvent(QPaintEvent*) override {
-        QPainter p(this);
-        p.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing);
-        QFont f = font();
-        f.setWeight(QFont::ExtraBold);
-        f.setPixelSize(100);
-        const QFontMetricsF probe(f);
-        const qreal total = probe.horizontalAdvance("TutorFlow");
-        f.setPixelSize(qMax(8, qRound(100.0 * width() / total)));
-        p.setFont(f);
-        const QFontMetricsF fm(f);
-        const qreal tutorW = fm.horizontalAdvance("Tutor");
-        const qreal flowW = fm.horizontalAdvance("Flow");
-        const qreal base = (height() + fm.ascent() - fm.descent()) / 2.0;
-        p.setPen(QColor("#10174a"));
-        p.drawText(QPointF(0, base), "Tutor");
-        QLinearGradient g(tutorW, 0, tutorW + flowW, 0);
-        g.setColorAt(0, QColor("#3446ea"));
-        g.setColorAt(1, QColor("#7a4cf0"));
-        p.setPen(QPen(QBrush(g), 1));
-        p.drawText(QPointF(tutorW, base), "Flow");
+    bool hitButton(const QPoint& point) const override {
+        return rect().contains(point);
     }
 };
 
-// Nút "Đăng nhập" gradient xanh -> tím kèm mũi tên.
-class GradientButton : public QPushButton {
-public:
-    explicit GradientButton(const QString& text, QWidget* parent) : QPushButton(text, parent) {
-        setAttribute(Qt::WA_Hover);
-        setCursor(Qt::PointingHandCursor);
-    }
-protected:
-    void paintEvent(QPaintEvent*) override {
-        QPainter p(this);
-        p.setRenderHint(QPainter::Antialiasing);
-        const QRectF r(rect());
-        const qreal radius = r.height() * 0.19;
-        QLinearGradient g(r.left(), 0, r.right(), 0);
-        g.setColorAt(0.0, QColor("#3a6cfb"));
-        g.setColorAt(0.5, QColor("#6165f4"));
-        g.setColorAt(1.0, QColor("#c569ee"));
-        p.setPen(Qt::NoPen);
-        p.setBrush(g);
-        p.drawRoundedRect(r, radius, radius);
-        if (isDown()) { p.setBrush(QColor(0, 0, 40, 38)); p.drawRoundedRect(r, radius, radius); }
-        else if (underMouse()) { p.setBrush(QColor(255, 255, 255, 30)); p.drawRoundedRect(r, radius, radius); }
-
-        p.setFont(font());
-        const QFontMetricsF fm(font());
-        const qreal textW = fm.horizontalAdvance(text());
-        const qreal arrowW = r.height() * 0.26, gap = r.height() * 0.21;
-        const qreal x0 = (r.width() - (textW + gap + arrowW)) / 2.0;
-        p.setPen(Qt::white);
-        p.drawText(QRectF(x0, 0, textW + 2, r.height()), Qt::AlignVCenter | Qt::AlignLeft, text());
-        const qreal ax = x0 + textW + gap, cy = r.height() / 2.0, hh = arrowW * 0.36;
-        QPen pen(Qt::white, r.height() * 0.032, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
-        p.setPen(pen);
-        p.drawLine(QPointF(ax, cy), QPointF(ax + arrowW, cy));
-        p.drawLine(QPointF(ax + arrowW - hh, cy - hh), QPointF(ax + arrowW, cy));
-        p.drawLine(QPointF(ax + arrowW - hh, cy + hh), QPointF(ax + arrowW, cy));
-    }
-};
+QPixmap lockIcon() {
+    QPixmap icon(60, 60);
+    icon.fill(Qt::transparent);
+    QPainter painter(&icon);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.scale(3, 3);
+    painter.setPen(QPen(QColor("#595BDB"), 1.6, Qt::SolidLine, Qt::RoundCap));
+    painter.drawRoundedRect(QRectF(3, 8, 14, 10), 2, 2);
+    painter.drawArc(QRectF(6, 1.5, 8, 8), 0, 180 * 16);
+    painter.drawLine(QPointF(6, 5.5), QPointF(6, 8));
+    painter.drawLine(QPointF(14, 5.5), QPointF(14, 8));
+    painter.drawLine(QPointF(10, 12), QPointF(10, 14));
+    return icon;
+}
 
 } // namespace
 
-LoginWindow::LoginWindow(QWidget* parent) : QWidget(parent),
-    usernameEdit(new QLineEdit(this)), passwordEdit(new QLineEdit(this)), rememberCheck(new QCheckBox(this)),
-    usernameError(nullptr), passwordError(nullptr), generalError(nullptr),
-    eyeButton(new QToolButton(this)) {
-    setWindowTitle(QString::fromUtf8("TutorFlow | Đăng nhập"));
-    resize(1100, 694);
+LoginWindow::LoginWindow(QWidget* parent) : QWidget(parent) {
+    setWindowTitle("TutorFlow | Đăng nhập");
     setMinimumSize(800, 505);
+    resize(designWidth, designHeight);
 
-    background = loadAsset("login/login_bg.png");
-    eyeOn = loadAsset("login/eye_on.png");
-    eyeOff = loadAsset("login/eye_off.png");
-    checkIconPath = assetPath("login/check.png").replace('\\', '/');
+    background.load(":/login/login_bg.png");
+    addIcon(lucidePixmap("graduation-cap", "#FFFFFF", 36), {108, 64, 36, 36});
+    addText("Tutor<span style='color:#6244EC'>Flow</span>", "#121A54", {167, 54, 300, 54}, 35, QFont::Bold);
+    addText("Quản lý gia sư", "#121A54", {96, 147, 422, 58}, 43, QFont::Bold);
+    addText("và học sinh", "#5040E5", {96, 200, 422, 58}, 43, QFont::Bold);
+    addText("Ghép lớp, xếp lịch và theo dõi hợp đồng.", "#4C608E", {99, 270, 434, 32}, 17);
 
-    // ---------- Cột trái ----------
-    addImage("login/logo_cap.png", 138, 82, 152, 120);
-    auto* mark = new WordMark(this);
-    addSlot(mark, 302, 84, 358, 92);
-    addText(QString::fromUtf8("Học dễ hơn, tiến bộ nhanh hơn"), "#3d45e6", 307, 176, 420, 38, 26, QFont::Medium);
-    addText(QString::fromUtf8("Nền tảng hành trình cá nhân hoá"), kNavy, 131, 243, 560, 40, 30, QFont::DemiBold);
-    addText(QString::fromUtf8("học tập và phát triển của bạn"), kNavy, 131, 278, 560, 40, 30, QFont::DemiBold);
+    // Biểu mẫu đăng nhập dành cho quản trị viên.
+    addText("Đăng nhập", "#121A54", {607, 117, 398, 58}, 36, QFont::Bold);
+    addIcon(lucidePixmap("sparkles", "#9162EF", 28), {805, 130, 28, 28});
+    addText("Dành cho quản trị viên trung tâm", "#586B89", {609, 175, 398, 30}, 16);
 
-    struct Feature { const char* tile; QString title, desc; qreal y; };   // y = mép trên của ô icon
-    const Feature features[] = {
-        {"login/tile_learn.png", QString::fromUtf8("Học cá nhân hóa"),
-         QString::fromUtf8("Lộ trình học tập phù hợp với năng lực và mục tiêu"), 345},
-        {"login/tile_progress.png", QString::fromUtf8("Theo dõi tiến trình"),
-         QString::fromUtf8("Cải thiện liên tục qua dữ liệu thực tế"), 448},
-        {"login/tile_connect.png", QString::fromUtf8("Kết nối dễ dàng"),
-         QString::fromUtf8("Giảng viên, mentor, bạn học chỉ trong một nền tảng"), 552},
-    };
-    for (const Feature& f : features) {
-        addImage(f.tile, 131, f.y, 85, 85);
-        addText(f.title, kNavy, 245, f.y + 10, 460, 34, 25, QFont::DemiBold);
-        addText(f.desc, kMuted, 245, f.y + 49, 480, 30, 18, QFont::Normal);
-    }
+    usernameEdit = new QLineEdit(this);
+    usernameEdit->setPlaceholderText("Nhập tên tài khoản");
+    usernameEdit->setAccessibleName("Tài khoản");
+    addText("Tài khoản", "#20285C", {609, 238, 395, 25}, 15, QFont::DemiBold);
+    addSlot(usernameEdit, {609, 270, 388, 51}, 16);
+    addIcon(lucidePixmap("user-round", "#595BDB", 20), {625, 285, 20, 20});
+    usernameError = addText("", "#BE2347", {610, 321, 387, 24}, 13);
 
-    // ---------- Thẻ đăng nhập ----------
-    addText(QString::fromUtf8("Đăng nhập"), kNavy, 895, 118, 520, 60, 43, QFont::ExtraBold);
-    addText(QString::fromUtf8("Chào mừng bạn quay trở lại!"), kMuted, 895, 178, 560, 38, 25, QFont::Normal);
-    // Same position and styling: use a local Lucide hand instead of a system emoji.
-    auto* welcomeHand = new QLabel(this);
-    welcomeHand->setAttribute(Qt::WA_TransparentForMouseEvents);
-    welcomeHand->setStyleSheet("background:transparent;");
-    QPixmap handPixmap(":/lucide/hand.png");
-    if (!handPixmap.isNull()) {
-        QPainter painter(&handPixmap);
-        painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
-        painter.fillRect(handPixmap.rect(), QColor(kMuted));
-    }
-    addSlot(welcomeHand, 1295, 183, 22, 22).pixmap = handPixmap;
-
-    addImage("login/icon_user.png", 892, 246, 46, 50);
-    addText(QString::fromUtf8("Tài khoản"), kNavy, 956, 250, 300, 34, 22, QFont::DemiBold);
-    usernameEdit->setPlaceholderText(QString::fromUtf8("Nhập tài khoản"));
-    addSlot(usernameEdit, 956, 289, 504, 58, 22);
-    usernameError = addText("", kError, 956, 349, 504, 30, 18, QFont::Normal);
-    usernameError->hide();
-
-    addImage("login/icon_lock.png", 892, 378, 46, 46);
-    addText(QString::fromUtf8("Mật khẩu"), kNavy, 956, 380, 300, 34, 22, QFont::DemiBold);
-    passwordEdit->setPlaceholderText(QString::fromUtf8("Nhập mật khẩu"));
+    passwordEdit = new QLineEdit(this);
+    passwordEdit->setPlaceholderText("Nhập mật khẩu");
+    passwordEdit->setAccessibleName("Mật khẩu");
     passwordEdit->setEchoMode(QLineEdit::Password);
-    addSlot(passwordEdit, 956, 420, 504, 58, 22);
-    passwordError = addText("", kError, 956, 480, 504, 28, 18, QFont::Normal);
-    passwordError->hide();
+    addText("Mật khẩu", "#20285C", {609, 345, 395, 25}, 15, QFont::DemiBold);
+    addSlot(passwordEdit, {609, 377, 388, 51}, 16);
+    addIcon(lockIcon(), {625, 392, 20, 20});
+    passwordError = addText("", "#BE2347", {610, 428, 387, 24}, 13);
 
+    eyeButton = new QToolButton(this);
+    eyeButton->setAutoRaise(true);
     eyeButton->setCursor(Qt::PointingHandCursor);
     eyeButton->setFocusPolicy(Qt::NoFocus);
-    eyeButton->setAutoRaise(true);
-    eyeButton->setStyleSheet("QToolButton{border:0;background:transparent;}");
-    eyeButton->setToolTip(QString::fromUtf8("Hiện / ẩn mật khẩu"));
-    addSlot(eyeButton, 1408, 430, 44, 38);
+    eyeButton->setStyleSheet("QToolButton { border:none; background:transparent; border-radius:6px; }"
+                             "QToolButton:hover { background:#E9F1FF; }");
+    addSlot(eyeButton, {950, 383, 39, 39});
+    updateEyeButton();
     connect(eyeButton, &QToolButton::clicked, this, &LoginWindow::togglePasswordVisibility);
 
-    rememberCheck->setText(QString::fromUtf8("Ghi nhớ tài khoản"));
-    QSettings settings("TutorFlow", "TutorFlowPBL2");
-    const QString rememberedUser = settings.value("login/username").toString();
-    rememberCheck->setChecked(!rememberedUser.isEmpty());
-    usernameEdit->setText(rememberedUser);
+    rememberCheck = new RememberCheckBox(this);
+    rememberCheck->setObjectName("rememberAccount");
+    rememberCheck->setText("Ghi nhớ tài khoản");
+    rememberCheck->setToolTip("Chỉ lưu tên đăng nhập trên máy này.");
+    rememberCheck->setFocusPolicy(Qt::StrongFocus);
     rememberCheck->setCursor(Qt::PointingHandCursor);
-    addSlot(rememberCheck, 895, 509, 300, 38, 22, QFont::Medium);
+    addSlot(rememberCheck, {609, 451, 388, 38}, 15);
+    QString rememberedUser = QSettings().value("login/username").toString();
+    usernameEdit->setText(rememberedUser);
+    rememberCheck->setChecked(!rememberedUser.isEmpty());
+    connect(rememberCheck, &QCheckBox::toggled, this, [](bool checked) {
+        if (!checked) QSettings().remove("login/username");
+    });
 
-    // Password reset cannot be verified securely offline. Do not show an
-    // action that only displays a placeholder "coming soon" popup.
+    auto* login = new QPushButton("Đăng nhập", this);
+    login->setCursor(Qt::PointingHandCursor);
+    login->setStyleSheet(
+        "QPushButton { color:white; border:0; border-radius:12px;"
+        " background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #2566EE,stop:0.55 #6545EF,stop:1 #A441E9); }"
+        "QPushButton:focus { border:2px solid #BBAAFF; }"
+        "QPushButton:hover { background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #1854DC,stop:1 #8932DF); }"
+        "QPushButton:pressed { background:#4D39D9; }");
+    addSlot(login, {609, 513, 388, 54}, 17, QFont::DemiBold);
+    generalError = addText("", "#BE2347", {598, 577, 410, 45}, 14);
+    generalError->setAlignment(Qt::AlignHCenter | Qt::AlignTop);
+    generalError->setWordWrap(true);
 
-    auto* login = new GradientButton(QString::fromUtf8("Đăng nhập"), this);
-    addSlot(login, 895, 574, 565, 76, 26, QFont::DemiBold);
-    generalError = addText("", kError, 895, 654, 565, 30, 19, QFont::Normal, Qt::AlignCenter);
-    generalError->hide();
-
-    // Thứ tự Tab: tài khoản -> mật khẩu -> nhớ đăng nhập -> nút đăng nhập
     setTabOrder(usernameEdit, passwordEdit);
     setTabOrder(passwordEdit, rememberCheck);
     setTabOrder(rememberCheck, login);
-
-
     connect(login, &QPushButton::clicked, this, &LoginWindow::onLoginClicked);
     connect(passwordEdit, &QLineEdit::returnPressed, this, &LoginWindow::onLoginClicked);
-    connect(usernameEdit, &QLineEdit::returnPressed, this, [this]() { passwordEdit->setFocus(); });
-    connect(usernameEdit, &QLineEdit::textChanged, this, [this] { setError(usernameEdit, usernameError, ""); generalError->hide(); });
-    connect(passwordEdit, &QLineEdit::textChanged, this, [this] { setError(passwordEdit, passwordError, ""); generalError->hide(); });
-
-    eyeButton->raise();
+    connect(usernameEdit, &QLineEdit::returnPressed, this, [this] { passwordEdit->setFocus(); });
+    connect(usernameEdit, &QLineEdit::textChanged, this, [this] {
+        setError(usernameEdit, usernameError, "");
+        generalError->clear();
+    });
+    connect(passwordEdit, &QLineEdit::textChanged, this, [this] {
+        setError(passwordEdit, passwordError, "");
+        generalError->clear();
+    });
     applyLayout();
-    // Không tự focus ô nhập khi mở để màn hình hiển thị đúng như bản thiết kế
-    setFocusPolicy(Qt::ClickFocus);
-    setFocus();
+    if (rememberCheck->isChecked()) passwordEdit->setFocus();
+    else usernameEdit->setFocus();
 }
 
-LoginWindow::Slot& LoginWindow::addSlot(QWidget* w, qreal x, qreal y, qreal width, qreal height,
-                                        qreal fontPx, QFont::Weight weight) {
-    Slot s; s.widget = w; s.rect = QRectF(x, y, width, height); s.fontPx = fontPx; s.weight = weight;
-    layoutItems.push_back(s);
-    return layoutItems.last();
+void LoginWindow::addSlot(QWidget* widget, QRect rect, int fontSize, QFont::Weight weight) {
+    layoutItems.push_back({widget, rect, fontSize, weight});
 }
 
-QLabel* LoginWindow::addText(const QString& text, const QString& color, qreal x, qreal y, qreal w, qreal h,
-                             qreal fontPx, QFont::Weight weight, Qt::Alignment align) {
+QLabel* LoginWindow::addText(QString text, QString color, QRect rect, int fontSize, QFont::Weight weight) {
     auto* label = new QLabel(text, this);
-    label->setAlignment(align);
-    label->setStyleSheet(QString("color:%1;background:transparent;").arg(color));
-    label->setAttribute(Qt::WA_TransparentForMouseEvents, !text.contains("<a "));
-    addSlot(label, x, y, w, h, fontPx, weight);
-    return label;
-}
-
-QLabel* LoginWindow::addImage(const QString& file, qreal x, qreal y, qreal w, qreal h) {
-    auto* label = new QLabel(this);
+    label->setStyleSheet("background:transparent; color:" + color + "; border:none;");
+    label->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     label->setAttribute(Qt::WA_TransparentForMouseEvents);
-    label->setStyleSheet("background:transparent;");
-    addSlot(label, x, y, w, h).pixmap = loadAsset(file);
+    addSlot(label, rect, fontSize, weight);
     return label;
 }
 
-// Đặt lại vị trí, cỡ chữ và ảnh theo kích thước cửa sổ hiện tại.
+void LoginWindow::addIcon(QPixmap icon, QRect rect) {
+    auto* label = new QLabel(this);
+    label->setScaledContents(true);
+    label->setAttribute(Qt::WA_TransparentForMouseEvents);
+    label->setPixmap(icon);
+    addSlot(label, rect);
+}
+
 void LoginWindow::applyLayout() {
-    scale = qMin(width() / kDesignW, height() / kDesignH);
-    origin = QPointF((width() - kDesignW * scale) / 2.0, (height() - kDesignH * scale) / 2.0);
-    const qreal dpr = devicePixelRatioF();
-
-    for (Slot& s : layoutItems) {
-        const QRect r(qRound(origin.x() + s.rect.x() * scale), qRound(origin.y() + s.rect.y() * scale),
-                      qRound(s.rect.width() * scale), qRound(s.rect.height() * scale));
-        s.widget->setGeometry(r);
-        if (s.fontPx > 0) {
-            QFont f = s.widget->font();
-            f.setPixelSize(qMax(8, qRound(s.fontPx * scale)));
-            f.setWeight(s.weight);
-            s.widget->setFont(f);
-        }
-        if (!s.pixmap.isNull()) {
-            QPixmap scaled = s.pixmap.scaled(r.size() * dpr, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-            scaled.setDevicePixelRatio(dpr);
-            static_cast<QLabel*>(s.widget)->setPixmap(scaled);
+    scale = qMin(1.35, qMin(qreal(width()) / designWidth, qreal(height()) / designHeight));
+    origin = QPointF((width() - designWidth * scale) / 2, (height() - designHeight * scale) / 2);
+    for (auto& item : layoutItems) {
+        QRect r = item.rect;
+        item.widget->setGeometry(qRound(origin.x() + r.x() * scale), qRound(origin.y() + r.y() * scale),
+                                 qRound(r.width() * scale), qRound(r.height() * scale));
+        if (item.fontSize > 0) {
+            QFont font("Segoe UI");
+            font.setWeight(item.weight);
+            font.setPixelSize(qMax(12, qRound(item.fontSize * scale)));
+            item.widget->setFont(font);
         }
     }
 
-    // Ô nhập: bo góc, viền mảnh, viền nhấn khi focus (kích thước theo hệ số co giãn)
-    const int radius = qRound(13 * scale), padL = qRound(19 * scale), border = qMax(1, qRound(1.6 * scale));
-    const QString editStyle = QString(
-        "QLineEdit{background:#ffffff;border:%1px solid #dde1ee;border-radius:%2px;padding:0 %3px 0 %4px;"
-        "color:%5;selection-background-color:#cfd3fb;selection-color:%5;}"
-        "QLineEdit:focus{border:%6px solid #6a63f0;}"
-        "QLineEdit[invalid=\"true\"]{border:%6px solid #e34962;background:#fff8f9;}")
-        .arg(border).arg(radius).arg(padL).arg(padL).arg(kNavy).arg(qMax(border, qRound(2.0 * scale)));
-    usernameEdit->setStyleSheet(editStyle);
-    passwordEdit->setStyleSheet(editStyle);
-    // Chừa chỗ cho nút con mắt bên phải ô mật khẩu
-    passwordEdit->setTextMargins(0, 0, qRound(58 * scale), 0);
-    QPalette pal = usernameEdit->palette();
-    pal.setColor(QPalette::PlaceholderText, QColor("#8a93ad"));
-    usernameEdit->setPalette(pal);
-    passwordEdit->setPalette(pal);
-
-    // Nút hiện/ẩn mật khẩu
-    const bool hidden = passwordEdit->echoMode() == QLineEdit::Password;
-    const QPixmap& icon = hidden ? eyeOff : eyeOn;
-    if (!icon.isNull()) {
-        const int ih = qMax(8, qRound(37 * scale));
-        eyeButton->setIcon(QIcon(icon));
-        eyeButton->setIconSize(QSize(ih, ih));
+    QString style = QString(
+        "QLineEdit { color:#102449; background:#FFFFFF; border:1px solid #CBD4F2; border-radius:%1px;"
+        " padding:0; selection-background-color:#CCDFFF; selection-color:#102449; }"
+        "QLineEdit:hover { border-color:#91AFE6; }"
+        "QLineEdit:focus { border:2px solid #6A59F7; }"
+        "QLineEdit[invalid=\"true\"] { border:2px solid #D13455; background:#FFF6F8; }")
+        .arg(qRound(10 * scale));
+    for (auto* field : {usernameEdit, passwordEdit}) {
+        field->setStyleSheet(style);
+        field->setTextMargins(qRound(46 * scale), 0, qRound((field == passwordEdit ? 50 : 13) * scale), 0);
+        auto palette = field->palette();
+        palette.setColor(QPalette::PlaceholderText, QColor("#73849F"));
+        field->setPalette(palette);
     }
+    int iconSize = qRound(20 * scale);
+    eyeButton->setIconSize(QSize(iconSize, iconSize));
 
-    // Ô tick chỉ ghi nhớ tên tài khoản
-    const int box = qRound(38 * scale);
-    QString checked = checkIconPath.isEmpty() ? QString() : QString("image:url(%1);").arg(checkIconPath);
+    int box = qMax(15, qRound(18 * scale));
     rememberCheck->setStyleSheet(QString(
-        "QCheckBox{color:%1;spacing:%2px;background:transparent;}"
-        "QCheckBox::indicator{width:%3px;height:%3px;border-radius:%4px;border:%5px solid #c9cfe6;background:#ffffff;}"
-        "QCheckBox::indicator:hover{border-color:#8a85f2;}"
-        "QCheckBox::indicator:checked{background:#5b42f0;border:%5px solid #5b42f0;%6}")
-        .arg(kNavy).arg(qRound(22 * scale)).arg(box).arg(qRound(9 * scale)).arg(qMax(1, qRound(2 * scale))).arg(checked));
-
-    // Ảnh nền co theo cửa sổ (giữ tỉ lệ thiết kế)
-    if (!background.isNull()) {
-        const QSize target(qRound(kDesignW * scale * dpr), qRound(kDesignH * scale * dpr));
-        backgroundScaled = background.scaled(target, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-        backgroundScaled.setDevicePixelRatio(dpr);
-    }
+        "QCheckBox { color:#323D71; background:transparent; spacing:%1px; }"
+        "QCheckBox::indicator { width:%2px; height:%2px; border-radius:5px; border:1px solid #A7B9D4; background:white; }"
+        "QCheckBox::indicator:unchecked:hover, QCheckBox::indicator:unchecked:focus { border-color:#5F4BF1; }"
+        "QCheckBox::indicator:checked { background:#5F4BF1; border-color:#5F4BF1; image:url(:/login/check.png); }"
+        "QCheckBox::indicator:checked:focus { border-color:#142D66; }")
+        .arg(qRound(10 * scale)).arg(box));
     update();
 }
 
@@ -328,62 +206,84 @@ void LoginWindow::resizeEvent(QResizeEvent* event) {
 void LoginWindow::paintEvent(QPaintEvent*) {
     QPainter p(this);
     p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
-
-    // Nền: phủ màu lavender cho phần thừa khi tỉ lệ cửa sổ khác bản thiết kế, rồi vẽ ảnh nền ở giữa.
-    QLinearGradient fill(rect().topLeft(), rect().bottomRight());
-    fill.setColorAt(0, QColor("#eef1ff")); fill.setColorAt(1, QColor("#e9e2fb"));
-    p.fillRect(rect(), fill);
-    if (!backgroundScaled.isNull()) {
-        p.drawPixmap(origin, backgroundScaled);
-    } else {
-        p.setPen(Qt::NoPen);
-        p.setBrush(QColor(162, 142, 250, 45)); p.drawEllipse(QPointF(60, 70), 210, 210);
-        p.setBrush(QColor(116, 188, 255, 45)); p.drawEllipse(QPointF(width() - 65, height() - 35), 255, 230);
-    }
-
-    // Thẻ đăng nhập: bóng mềm + nền trắng bo góc
-    const QRectF card(origin.x() + kCardRect.x() * scale, origin.y() + kCardRect.y() * scale,
-                      kCardRect.width() * scale, kCardRect.height() * scale);
-    const qreal radius = 30 * scale;
+    p.fillRect(rect(), QColor("#F1F2FF"));
+    p.drawPixmap(rect(), background);
+    p.translate(origin);
+    p.scale(scale, scale);
     p.setPen(Qt::NoPen);
-    for (int i = 18; i >= 1; --i) {
-        const qreal grow = i * 2.4 * scale;
-        p.setBrush(QColor(86, 74, 190, 3));
-        p.drawRoundedRect(card.adjusted(-grow, -grow + 16 * scale, grow, grow + 16 * scale), radius + grow, radius + grow);
-    }
-    p.setPen(QPen(QColor(238, 236, 252), 1));
-    p.setBrush(Qt::white);
-    p.drawRoundedRect(card, radius, radius);
 
+    QLinearGradient logo(99, 55, 153, 109);
+    logo.setColorAt(0, QColor("#229BFF"));
+    logo.setColorAt(1, QColor("#7036EE"));
+    p.setBrush(logo);
+    p.drawRoundedRect(QRectF(99, 55, 54, 54), 17, 17);
+
+    QRectF card(562, 75, 482, 550);
+    for (int i = 20; i > 0; --i) {
+        qreal spread = i * 1.6;
+        p.setBrush(QColor(59, 46, 180, 3));
+        p.drawRoundedRect(card.adjusted(-spread, 10 - spread, spread, 10 + spread),
+                          28 + spread, 28 + spread);
+    }
+    p.setBrush(Qt::white);
+    p.setPen(QPen(QColor("#EBE8FF"), 1));
+    p.drawRoundedRect(card, 28, 28);
+}
+
+void LoginWindow::updateEyeButton() {
+    bool hidden = passwordEdit->echoMode() == QLineEdit::Password;
+    QString action = hidden ? "Hiện mật khẩu" : "Ẩn mật khẩu";
+    eyeButton->setToolTip(action);
+    eyeButton->setAccessibleName(action);
+    auto eye = lucidePixmap("eye", "#595BDB", 24);
+    if (!hidden) {
+        QPainter p(&eye);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(QPen(QColor("#595BDB"), 2, Qt::SolidLine, Qt::RoundCap));
+        p.drawLine(3, 3, 21, 21);
+    }
+    eyeButton->setIcon(QIcon(eye));
 }
 
 void LoginWindow::togglePasswordVisibility() {
-    passwordEdit->setEchoMode(passwordEdit->echoMode() == QLineEdit::Password ? QLineEdit::Normal : QLineEdit::Password);
-    const bool hidden = passwordEdit->echoMode() == QLineEdit::Password;
-    const QPixmap& icon = hidden ? eyeOff : eyeOn;
-    if (!icon.isNull()) eyeButton->setIcon(QIcon(icon));
+    bool hidden = passwordEdit->echoMode() == QLineEdit::Password;
+    passwordEdit->setEchoMode(hidden ? QLineEdit::Normal : QLineEdit::Password);
+    updateEyeButton();
     passwordEdit->setFocus();
 }
 
-void LoginWindow::setError(QLineEdit* field, QLabel* label, const QString& message) {
-    label->setText(message); label->setVisible(!message.isEmpty()); field->setProperty("invalid", !message.isEmpty());
-    field->style()->unpolish(field); field->style()->polish(field);
+void LoginWindow::setError(QLineEdit* field, QLabel* label, QString message) {
+    label->setText(message);
+    bool invalid = !message.isEmpty();
+    if (field->property("invalid").toBool() == invalid) return;
+    field->setProperty("invalid", invalid);
+    field->style()->unpolish(field);
+    field->style()->polish(field);
+    field->update();
 }
 
-// Logic đăng nhập giữ nguyên như bản cũ.
 void LoginWindow::onLoginClicked() {
-    const QString username = usernameEdit->text().trimmed(); const QString password = passwordEdit->text();
-    setError(usernameEdit, usernameError, username.isEmpty() ? QString::fromUtf8("Vui lòng nhập tài khoản.") : QString());
-    setError(passwordEdit, passwordError, password.isEmpty() ? QString::fromUtf8("Vui lòng nhập mật khẩu.") : QString());
-    if (username.isEmpty()) { usernameEdit->setFocus(); return; }
-    if (password.isEmpty()) { passwordEdit->setFocus(); return; }
-    if (FileManager::validateAdminLogin(username.toStdString(), password.toStdString())) {
-        // Store username only; NEVER persist a password or auto-authenticate.
-        QSettings settings("TutorFlow", "TutorFlowPBL2");
-        if (rememberCheck->isChecked()) settings.setValue("login/username", username);
-        else settings.remove("login/username");
-        auto* mainWindow = new MainWindow(); mainWindow->setAttribute(Qt::WA_DeleteOnClose); mainWindow->show(); close(); return;
+    QString username = usernameEdit->text().trimmed();
+    QString password = passwordEdit->text();
+    setError(usernameEdit, usernameError, username.isEmpty() ? "Vui lòng nhập tài khoản." : "");
+    setError(passwordEdit, passwordError, password.isEmpty() ? "Vui lòng nhập mật khẩu." : "");
+    if (username.isEmpty() || password.isEmpty()) {
+        (username.isEmpty() ? usernameEdit : passwordEdit)->setFocus();
+        return;
     }
-    generalError->setText(QString::fromUtf8("Tên đăng nhập hoặc mật khẩu không chính xác.")); generalError->show();
-    passwordEdit->setFocus(); passwordEdit->selectAll();
+    if (!FileManager::validateAdminLogin(username.toStdString(), password.toStdString())) {
+        generalError->setText("Tên đăng nhập hoặc mật khẩu không chính xác.");
+        passwordEdit->setFocus();
+        passwordEdit->selectAll();
+        return;
+    }
+    if (rememberCheck->isChecked()) {
+        QSettings settings;
+        settings.setValue("login/username", username);
+    }
+    auto* mainWindow = new MainWindow(nullptr, username);
+    mainWindow->setAttribute(Qt::WA_DeleteOnClose);
+    passwordEdit->clear();
+    mainWindow->show();
+    close();
 }

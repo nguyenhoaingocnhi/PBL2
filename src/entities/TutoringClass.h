@@ -16,41 +16,40 @@ struct TutoringClassData {
     string createdAt;
     string updatedAt;
     string grade;
-    string gradeException; // empty, confirmed, or legacy
-    string tutorConsent;   // empty or confirmed
+
+    // Hai cột cuối chỉ dùng khi đọc lại dữ liệu lớp cũ.
+    string gradeException;
+    string tutorConsent;
 };
 
 class TutoringClass {
 public:
-    TutoringClass();
-    TutoringClass(string classID,
-                  string studentID,
-                  string tutorID,
-                  string subject,
-                  string schedule,
-                  string startDate,
-                  string status,
-                  string ratePerHour,
-                  string createdAt,
+    static constexpr char OPEN[] = "Đang mở";
+    static constexpr char COMPLETED[] = "Hoàn thành";
+
+    TutoringClass() = default;
+    explicit TutoringClass(TutoringClassData data);
+    TutoringClass(string classID, string studentID, string tutorID, string subject, string schedule,
+                  string startDate, string status, string ratePerHour, string createdAt,
                   string updatedAt, string grade = "", string gradeException = "",
                   string tutorConsent = "");
 
-    string getClassID() const;
-    string getStudentID() const;
-    string getTutorID() const;
-    string getSubject() const;
-    string getSchedule() const;
-    string getStartDate() const;
-    string getStatus() const;
-    string getRatePerHour() const;
-    string getCreatedAt() const;
-    string getUpdatedAt() const;
-    string getGrade() const;
-    string getGradeException() const;
-    string getTutorConsent() const;
-    void setGrade(string value);
-    void setGradeException(string value);
-    void setTutorConsent(string value);
+    static bool validStatus(string status);
+    string toString();
+
+    string getClassID();
+    string getStudentID();
+    string getTutorID();
+    string getSubject();
+    string getSchedule();
+    string getStartDate();
+    string getStatus();
+    string getRatePerHour();
+    string getCreatedAt();
+    string getUpdatedAt();
+    string getGrade();
+    string getGradeException();
+    string getTutorConsent();
 
     void setClassID(string value);
     void setStudentID(string value);
@@ -62,6 +61,9 @@ public:
     void setRatePerHour(string value);
     void setCreatedAt(string value);
     void setUpdatedAt(string value);
+    void setGrade(string value);
+    void setGradeException(string value);
+    void setTutorConsent(string value);
 
 private:
     TutoringClassData data_;

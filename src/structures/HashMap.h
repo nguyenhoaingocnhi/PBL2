@@ -31,7 +31,7 @@ public:
         : buckets_(bucketCount < 4 ? 4 : bucketCount) {}
 
     // Thêm mới hoặc cập nhật giá trị của khóa đã có.
-    void insert(const K& key, const V& value) {
+    void insert(K key, V value) {
         if ((used_ + deleted_ + 1) * 10 > buckets_.size() * 7) {
             // Nhiều phần tử thật -> nhân đôi; chủ yếu là ô đã xóa -> giữ nguyên kích thước.
             rehash(used_ * 2 >= buckets_.size() ? buckets_.size() * 2 : buckets_.size());
@@ -74,31 +74,30 @@ public:
         }
     }
 
-    bool contains(const K& key) const { return find(key) != nullptr; }
+    bool contains(K key) const { return findIndex(key) != buckets_.size(); }
 
-    V* get(const K& key) {
-        return const_cast<V*>(find(key));
+    V* get(K key) {
+        size_t index = findIndex(key);
+        return index == buckets_.size() ? nullptr : &buckets_[index].value;
     }
 
-    const V* get(const K& key) const { return find(key); }
+    const V* get(K key) const {
+        size_t index = findIndex(key);
+        return index == buckets_.size() ? nullptr : &buckets_[index].value;
+    }
 
     // Xóa khóa; trả về true nếu khóa tồn tại.
-    bool remove(const K& key) {
-        size_t cap = buckets_.size();
-        size_t index = hash(key) % cap;
-        for (size_t i = 0; i < cap; ++i) {
-            size_t pos = (index + i) % cap;
-            Entry& e = buckets_[pos];
-            if (e.state == State::Empty) return false;
-            if (e.state == State::Used && e.key == key) {
-                e.state = State::Deleted;
-                e.value = V{};
-                --used_;
-                ++deleted_;
-                return true;
-            }
+    bool remove(K key) {
+        size_t index = findIndex(key);
+        if (index == buckets_.size()) {
+            return false;
         }
-        return false;
+
+        buckets_[index].state = State::Deleted;
+        buckets_[index].value = V{};
+        --used_;
+        ++deleted_;
+        return true;
     }
 
     void clear() {
@@ -115,21 +114,26 @@ public:
     size_t bucketCount() const { return buckets_.size(); }
 
 private:
-    static size_t hash(const K& key) {
+    static size_t hash(K key) {
         Hash<K> hasher;
         return hasher(key);
     }
 
-    const V* find(const K& key) const {
-        size_t cap = buckets_.size();
-        size_t index = hash(key) % cap;
-        for (size_t i = 0; i < cap; ++i) {
-            size_t pos = (index + i) % cap;
-            const Entry& e = buckets_[pos];
-            if (e.state == State::Empty) return nullptr;
-            if (e.state == State::Used && e.key == key) return &e.value;
+    // Nếu không tìm thấy khóa, trả về vị trí ngay sau ô cuối cùng.
+    size_t findIndex(K key) const {
+        size_t capacity = buckets_.size();
+        size_t start = hash(key) % capacity;
+        for (size_t i = 0; i < capacity; ++i) {
+            size_t position = (start + i) % capacity;
+            auto& entry = buckets_[position];
+            if (entry.state == State::Empty) {
+                break;
+            }
+            if (entry.state == State::Used && entry.key == key) {
+                return position;
+            }
         }
-        return nullptr;
+        return capacity;
     }
 
     void rehash(size_t newCapacity) {

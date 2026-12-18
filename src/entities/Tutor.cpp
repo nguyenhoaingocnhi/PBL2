@@ -1,74 +1,54 @@
 #include "Tutor.h"
 
-#include "TextUtils.h"
 #include "GradeUtils.h"
-#include <algorithm>
-#include <stdexcept>
+#include "TextUtils.h"
 
+#include <algorithm>
 #include <iostream>
 #include <sstream>
+#include <stdexcept>
 
 using namespace std;
 
-Tutor::Tutor() = default;
+Tutor::Tutor(PersonInfo info, TutorProfile profile)
+    : Person(info), profile_(profile) {
+    setTeachingGrades(profile.teachingGrades);
+}
 
-Tutor::Tutor(string personID,
-             string fullName,
-             string phone,
-             string address,
-             string gender,
-             string dateOfBirth,
-             Vector<string> subjects,
-             string degrees,
-             int yearsOfExperience,
-             string experienceDetails,
-             string ratePerHour,
-             string availability,
-             bool isAvailable,
-             int currentStudents,
-             Vector<string> teachingClasses,
-             Vector<string> teachingAreas,
-             string achievements, Vector<string> teachingGrades)
-    : Person(personID, fullName, phone, address, gender, dateOfBirth),
-      profile_{subjects, degrees, yearsOfExperience, experienceDetails, ratePerHour,
-               availability, isAvailable, currentStudents, teachingClasses, teachingAreas,
-               achievements, {}} { setTeachingGrades(teachingGrades); }
+Tutor::Tutor(string personID, string fullName, string phone,
+             string address, string gender, string dateOfBirth,
+             Vector<string> subjects, string degrees, int yearsOfExperience,
+             string experienceDetails, string ratePerHour, string availability,
+             bool isAvailable, int currentStudents, Vector<string> teachingClasses,
+             Vector<string> teachingAreas, string achievements,
+             Vector<string> teachingGrades)
+    : Tutor({personID, fullName, phone, address, gender, dateOfBirth},
+            {subjects, degrees, yearsOfExperience, experienceDetails, ratePerHour, availability,
+             isAvailable, currentStudents, teachingClasses, teachingAreas, achievements, teachingGrades}) {}
 
 void Tutor::displayInfo() {
     cout << "Tutor: " << getPersonID() << " - " << getFullName() << endl;
 }
 
 string Tutor::toString() {
-    // Thứ tự cột phải khớp với FileManager::loadTutors.
-    ostringstream oss;
-    oss << TextUtils::cleanField(getPersonID()) << "|" << TextUtils::cleanField(getFullName()) << "|"
-        << TextUtils::cleanField(getPhone()) << "|"
-        << TextUtils::cleanField(getAddress()) << "|" << TextUtils::cleanField(getGender()) << "|"
-        << TextUtils::cleanField(getDateOfBirth()) << "|";
+    using TextUtils::cleanField;
+    using TextUtils::joinList;
 
-    for (size_t i = 0; i < profile_.subjects.size(); ++i) {
-        if (i > 0) oss << ",";
-        oss << TextUtils::cleanField(profile_.subjects[i]);
-    }
-
-    oss << "|" << TextUtils::cleanField(profile_.degrees) << "|" << profile_.yearsOfExperience << "|"
-        << TextUtils::cleanField(profile_.experienceDetails) << "|"
-        << TextUtils::cleanField(profile_.ratePerHour) << "|"
-        << TextUtils::cleanField(profile_.availability) << "|";
-    for (size_t i = 0; i < profile_.teachingAreas.size(); ++i) {
-        if (i > 0) oss << ",";
-        oss << TextUtils::cleanField(profile_.teachingAreas[i]);
-    }
-    oss << "|" << (profile_.isAvailable ? "true" : "false") << "|" << profile_.currentStudents;
-    oss << "|grades=";
-    for (size_t i = 0; i < profile_.teachingGrades.size(); ++i) {
-        if (i) oss << ",";
-        oss << profile_.teachingGrades[i];
-    }
-    return oss.str();
+    ostringstream row;
+    row << personalFields() << '|'
+        << joinList(profile_.subjects) << '|'
+        << cleanField(profile_.degrees) << '|'
+        << profile_.yearsOfExperience << '|'
+        << cleanField(profile_.experienceDetails) << '|'
+        << cleanField(profile_.ratePerHour) << '|'
+        << cleanField(profile_.availability) << '|'
+        << joinList(profile_.teachingAreas) << '|'
+        << (profile_.isAvailable ? "true" : "false") << '|'
+        << profile_.currentStudents << "|grades=" << joinList(profile_.teachingGrades);
+    return row.str();
 }
 
-Vector<string>& Tutor::getSubjects() {
+Vector<string> Tutor::getSubjects() {
     return profile_.subjects;
 }
 
@@ -100,11 +80,11 @@ int Tutor::getCurrentStudents() {
     return profile_.currentStudents;
 }
 
-Vector<string>& Tutor::getTeachingClasses() {
+Vector<string> Tutor::getTeachingClasses() {
     return profile_.teachingClasses;
 }
 
-Vector<string>& Tutor::getTeachingAreas() {
+Vector<string> Tutor::getTeachingAreas() {
     return profile_.teachingAreas;
 }
 
@@ -112,20 +92,8 @@ string Tutor::getAchievements() {
     return profile_.achievements;
 }
 
-string Tutor::getPhoneNumber() {
-    return getPhone();
-}
-
-string Tutor::getUniversityOrDegree() {
-    return getDegrees();
-}
-
-void Tutor::setPhoneNumber(string value) {
-    setPhone(value);
-}
-
-void Tutor::setUniversityOrDegree(string value) {
-    setDegrees(value);
+Vector<string> Tutor::getTeachingGrades() {
+    return profile_.teachingGrades;
 }
 
 void Tutor::setSubjects(Vector<string> value) {
@@ -172,18 +140,27 @@ void Tutor::setAchievements(string value) {
     profile_.achievements = value;
 }
 
-const Vector<string>& Tutor::getTeachingGrades() const { return profile_.teachingGrades; }
 void Tutor::setTeachingGrades(Vector<string> value) {
-    if (!GradeUtils::validList(value)) throw std::invalid_argument("Invalid teaching grade");
-    Vector<string> unique;
-    for (int i = 1; i <= 12; ++i) {
-        const string grade = to_string(i);
-        for (const auto& item : value) if (item == grade) { unique.push_back(grade); break; }
+    if (!GradeUtils::validList(value)) {
+        throw invalid_argument("Invalid teaching grade");
     }
-    profile_.teachingGrades = unique;
+
+    // Duyệt theo thứ tự khối để kết quả tăng dần và mỗi khối chỉ xuất hiện một lần.
+    Vector<string> grades;
+    for (int number = 1; number <= 12; ++number) {
+        string grade = to_string(number);
+        if (find(value.begin(), value.end(), grade) != value.end()) {
+            grades.push_back(grade);
+        }
+    }
+    profile_.teachingGrades = grades;
 }
-bool Tutor::teachesGrade(const string& grade) const {
-    if (!GradeUtils::valid(grade)) return false;
-    for (const auto& item : profile_.teachingGrades) if (item == grade) return true;
-    return false;
+
+bool Tutor::teachesGrade(string grade) {
+    auto& grades = profile_.teachingGrades;
+    return find(grades.begin(), grades.end(), grade) != grades.end();
+}
+
+void Tutor::addTeachingClass(string classID) {
+    profile_.teachingClasses.push_back(classID);
 }

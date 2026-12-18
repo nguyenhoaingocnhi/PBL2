@@ -13,6 +13,7 @@ option(BUILD_QT_APP "Build Qt widgets application" ON)
 
 set(CORE_SOURCES
     src/utils/TextUtils.cpp
+    src/utils/ScheduleUtils.cpp
     src/utils/Sha256.cpp
     src/entities/Person.cpp
     src/entities/Student.cpp
@@ -38,16 +39,36 @@ target_include_directories(tutorfinder_core
 )
 
 # Kiểm thử backend: chạy bằng `ctest --test-dir build --output-on-failure`
+# MinGW's Qt moc and the test data reader need paths in the Windows code page.
+# Keep the actual project name, using its short alias only for these two tools.
+function(windows_tool_path directory output)
+    set(path "${directory}")
+    if(MINGW AND NOT directory MATCHES "^[ -~]+$")
+        execute_process(COMMAND cmd.exe /d /c for %I in "(.)" do @echo %~fsI
+                        WORKING_DIRECTORY "${directory}"
+                        OUTPUT_VARIABLE alias OUTPUT_STRIP_TRAILING_WHITESPACE)
+        if(IS_DIRECTORY "${alias}")
+            file(TO_CMAKE_PATH "${alias}" path)
+        endif()
+    endif()
+    set(${output} "${path}" PARENT_SCOPE)
+endfunction()
+windows_tool_path("${CMAKE_SOURCE_DIR}" test_source_dir)
+windows_tool_path("${CMAKE_BINARY_DIR}" qt_build_dir)
+
 enable_testing()
-add_executable(backend_tests tests/backend_test.cpp)
+add_executable(backend_tests "${test_source_dir}/tests/backend_test.cpp")
 target_link_libraries(backend_tests PRIVATE tutorfinder_core)
 add_test(NAME backend_tests COMMAND backend_tests)
 
 if(BUILD_QT_APP)
     find_package(Qt6 QUIET COMPONENTS Widgets)
     if(Qt6_FOUND)
-        add_executable(PBL2App src/main.cpp src/ui/LoginWindow.cpp src/ui/MainWindow.cpp src/ui/ContractPage.cpp icons.qrc)
-        set_target_properties(PBL2App PROPERTIES AUTOMOC ON AUTOUIC ON AUTORCC ON)
+        add_executable(PBL2App WIN32 src/main.cpp src/ui/LoginWindow.cpp src/ui/MainWindow.cpp
+                       src/ui/ManagementUi.cpp src/ui/AdminDialogs.cpp
+                       src/ui/ContractPage.cpp src/ui/StatisticsView.cpp icons.qrc)
+        set_target_properties(PBL2App PROPERTIES AUTOMOC ON AUTOUIC ON AUTORCC ON
+                              AUTOGEN_BUILD_DIR "${qt_build_dir}/PBL2App_autogen")
         target_include_directories(PBL2App PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/src/ui)
         target_link_libraries(PBL2App PRIVATE tutorfinder_core Qt6::Widgets)
     else()

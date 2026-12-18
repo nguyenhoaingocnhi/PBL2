@@ -6,11 +6,12 @@
 #include <regex>
 #include <string>
 
-// Business-facing subject identifiers are independent of display labels/grade.
-// Legacy titles such as "Toan Lớp 10" and "10 - Toan, Ly" are parsed at
-// delimiters; substring matching is deliberately forbidden (Anh != Anh van 2).
+using namespace std;
+
 namespace SubjectUtils {
-inline std::string canonical(std::string value) {
+
+// Dùng tên chuẩn để so sánh môn, giữ nguyên tên gốc trong hồ sơ.
+inline string canonical(string value) {
     value = TextUtils::normalize(TextUtils::trim(value));
     if (value == "toan hoc") return "toan";
     if (value == "vat ly" || value == "vat li" || value == "li") return "ly";
@@ -23,27 +24,46 @@ inline std::string canonical(std::string value) {
     return value;
 }
 
-inline bool equals(const std::string& a, const std::string& b) {
-    return !canonical(a).empty() && canonical(a) == canonical(b);
+inline bool equals(string a, string b) {
+    string key = canonical(a);
+    return !key.empty() && key == canonical(b);
 }
 
-inline bool contains(const Vector<std::string>& subjects, const std::string& requested) {
-    for (size_t i = 0; i < subjects.size(); ++i)
-        if (equals(subjects[i], requested)) return true;
+inline bool contains(const Vector<string>& subjects, string requested) {
+    string key = canonical(requested);
+    if (key.empty()) {
+        return false;
+    }
+    for (auto& subject : subjects) {
+        if (canonical(subject) == key) {
+            return true;
+        }
+    }
     return false;
 }
 
-inline Vector<std::string> parseClassSubjects(const std::string& title) {
-    std::string text = TextUtils::normalize(title);
-    // Support the exact grade prefixes/suffixes already stored in legacy files.
-    text = std::regex_replace(text, std::regex(R"(^[0-9]{1,2}\s*-\s*)"), "");
-    text = std::regex_replace(text, std::regex(R"(\s+(lop|khoi)\s+[0-9]{1,2}$)"), "");
-    Vector<std::string> parts = TextUtils::splitTrimmed(text, ',');
-    Vector<std::string> normalized;
-    for (size_t i = 0; i < parts.size(); ++i) {
-        std::string subject = canonical(parts[i]);
-        if (!subject.empty() && !contains(normalized, subject)) normalized.push_back(subject);
+inline bool containsAll(const Vector<string>& subjects, const Vector<string>& required) {
+    for (auto& subject : required) {
+        if (!contains(subjects, subject)) {
+            return false;
+        }
     }
-    return normalized;
+    return true;
 }
+
+inline Vector<string> parseClassSubjects(string title) {
+    string text = TextUtils::normalize(title);
+    // Tên lớp cũ có thể ghi "10 - Toán, Lý" hoặc "Toán lớp 10".
+    text = regex_replace(text, regex(R"(^[0-9]{1,2}\s*-\s*)"), "");
+    text = regex_replace(text, regex(R"(\s+(lop|khoi)\s+[0-9]{1,2}$)"), "");
+    Vector<string> subjects;
+    for (auto& part : TextUtils::splitTrimmed(text, ',')) {
+        string subject = canonical(part);
+        if (!subject.empty() && !contains(subjects, subject)) {
+            subjects.push_back(subject);
+        }
+    }
+    return subjects;
 }
+
+}  // namespace SubjectUtils

@@ -2,6 +2,7 @@
 
 #include "Person.h"
 #include "Vector.h"
+
 #include <string>
 
 using namespace std;
@@ -23,29 +24,18 @@ struct TutorProfile {
 
 class Tutor : public Person {
 public:
-    Tutor();
-    Tutor(string personID,
-          string fullName,
-          string phone,
-          string address,
-          string gender,
-          string dateOfBirth,
-          Vector<string> subjects,
-          string degrees,
-          int yearsOfExperience,
-          string experienceDetails,
-          string ratePerHour,
-          string availability,
-          bool isAvailable,
-          int currentStudents,
-          Vector<string> teachingClasses,
-          Vector<string> teachingAreas,
+    Tutor() = default;
+    Tutor(PersonInfo info, TutorProfile profile);
+    Tutor(string personID, string fullName, string phone, string address, string gender,
+          string dateOfBirth, Vector<string> subjects, string degrees, int yearsOfExperience,
+          string experienceDetails, string ratePerHour, string availability, bool isAvailable,
+          int currentStudents, Vector<string> teachingClasses, Vector<string> teachingAreas,
           string achievements, Vector<string> teachingGrades = {});
 
     void displayInfo() override;
     string toString() override;
 
-    Vector<string>& getSubjects();
+    Vector<string> getSubjects();
     string getDegrees();
     int getYearsOfExperience();
     string getExperienceDetails();
@@ -53,15 +43,10 @@ public:
     string getAvailability();
     bool getIsAvailable();
     int getCurrentStudents();
-    Vector<string>& getTeachingClasses();
-    Vector<string>& getTeachingAreas();
+    Vector<string> getTeachingClasses();
+    Vector<string> getTeachingAreas();
     string getAchievements();
-
-    // Backward-compatible aliases used by the Qt UI.
-    string getPhoneNumber();
-    string getUniversityOrDegree();
-    void setPhoneNumber(string value);
-    void setUniversityOrDegree(string value);
+    Vector<string> getTeachingGrades();
 
     void setSubjects(Vector<string> value);
     void setDegrees(string value);
@@ -74,9 +59,10 @@ public:
     void setTeachingClasses(Vector<string> value);
     void setTeachingAreas(Vector<string> value);
     void setAchievements(string value);
-    const Vector<string>& getTeachingGrades() const;
     void setTeachingGrades(Vector<string> value);
-    bool teachesGrade(const string& grade) const;
+
+    bool teachesGrade(string grade);
+    void addTeachingClass(string classID);
 
 private:
     TutorProfile profile_;

@@ -1,5 +1,4 @@
-#ifndef FILEMANAGER_H
-#define FILEMANAGER_H
+#pragma once
 
 #include "Student.h"
 #include "Tutor.h"
@@ -7,54 +6,43 @@
 #include "Vector.h"
 
 #include <string>
+#include <string_view>
 
 using namespace std;
 
 class FileManager {
 public:
+    // Tất cả các tệp của một lần chạy phải thuộc cùng bộ dữ liệu.
+    static void setDataDirectory(string dir);
+    static string dataPath(string filename);
+    static bool saveTextFile(string filename, string_view content);
+    static Vector<string> splitString(string text, char delimiter);
+
+    // Bên gọi chịu trách nhiệm giải phóng các đối tượng sau khi sử dụng.
     static Vector<Student*> loadStudents();
-    static void saveStudents(Vector<Student*>& students);
-
     static Vector<Tutor*> loadTutors();
-    static void saveTutors(Vector<Tutor*>& tutors);
-
     static Vector<TutoringClass*> loadClasses();
+
+    static void saveStudents(Vector<Student*>& students);
+    static void saveTutors(Vector<Tutor*>& tutors);
     static void saveClasses(Vector<TutoringClass*>& classes);
 
-    // Consistent persistence for business transactions. Stages all three files,
-    // keeps rollback copies and reports I/O failure (unlike legacy save* APIs).
-    // Multi-file replacement is NOT guaranteed crash-atomic; keep backups.
+    // Khi ghép lớp, cần lưu lớp mới và trạng thái của cả hai hồ sơ cùng lúc.
     static bool saveAll(Vector<Student*>& students, Vector<Tutor*>& tutors,
                         Vector<TutoringClass*>& classes);
 
-    // Thư mục dữ liệu: nếu chưa đặt, tự dò "data" hoặc "../data" quanh thư mục chạy.
-    static void setDataDirectory(const string& dir);
-    // Storage helpers for other modules; all paths honor the same data directory.
-    static string dataPath(const string& filename);
-    static bool saveTextFile(const string& filename, const string& content);
+    // Giữ chỗ cho mã yêu cầu cũ để tránh cấp lại khi tạo lớp.
+    static Vector<string> legacyRequestIds();
 
-    // Kiểm tra đăng nhập admin. admin.txt lưu dạng: tên|muối|băm.
-    // Dòng cũ dạng tên|mật_khẩu_thô vẫn đăng nhập được và tự động nâng cấp sang dạng băm.
     static bool validateAdminLogin(string username, string password);
     static bool changeAdminPassword(string username, string oldPassword, string newPassword);
 
-    static Vector<string> splitString(string text, char delimiter);
-
-    // Số dòng bị bỏ qua (sai định dạng) ở lần đọc file gần nhất; để giao diện cảnh báo.
+    // Nếu đọc thiếu dữ liệu hoặc phục hồi thất bại, chương trình sẽ chặn ghi đè.
     static int skippedLineCount();
-
-    // Recover a multi-file update interrupted before its completion marker.
-    // If recovery fails, writes are refused and the files are left available
-    // for manual repair instead of silently overwriting the data.
+    static string storageError();
     static bool recoverIfNeeded();
     static string recoveryError();
-    // Sticky fail-closed error set when a student/tutor/class TXT could not be
-    // parsed without dropping records. Restart after restoring the source file.
-    static string storageError();
 
 private:
-    static string getDataPath(string fileName);
-    static bool writeFileAtomically(const string& path, const string& content);
+    static bool writeFileAtomically(string path, string_view content);
 };
-
-#endif
