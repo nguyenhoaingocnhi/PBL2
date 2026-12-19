@@ -6,6 +6,7 @@
 #include "FileManager.h"
 #include "ClassService.h"
 #include "ContractService.h"
+#include "GradeUtils.h"
 #include "HashMap.h"
 #include "IdGenerator.h"
 #include "MatchingService.h"
@@ -270,6 +271,8 @@ static void testIdGenerator() {
     CHECK(IdGenerator::next("SV", ids) == "SV101");
     ids.push_back("GS999");  // tiền tố khác không ảnh hưởng
     CHECK(IdGenerator::next("SV", ids) == "SV101");
+    ids.push_back("SV1000000000");
+    CHECK(IdGenerator::next("SV", ids) == "SV1000000001");
 }
 
 static void testSha256() {
@@ -528,22 +531,23 @@ static void testTimedBookings() {
     CHECK(!service.create(makeClass("LH001", "SV900", "GS001", TutoringClass::OPEN, "Toán", "T2"), error));
     CHECK(!service.create(makeClass("LH001", "SV900", "GS001", TutoringClass::OPEN, "Toán", "T2 17:30-19:00"), error));
     CHECK(service.create(makeClass("LH001", "SV900", "GS001", TutoringClass::OPEN, "Toán", "T2 18:00-19:00,T4"), error));
-    CHECK(service.create(makeClass("LH002", "SV901", "GS002", TutoringClass::OPEN, "Anh", "T2 20:30-21:00"), error));
+    CHECK(!service.create(makeClass("LH002", "SV901", "GS002", TutoringClass::OPEN, "Anh", "T2 20:30-21:00"), error));
+    CHECK(service.create(makeClass("LH002", "SV901", "GS002", TutoringClass::OPEN, "Anh", "T2 20:00-21:00"), error));
     auto windows = service.availableSlots(b, *tutors[0]);
-    CHECK(windows.size() == 1 && windows[0] == "T2 19:00-20:30");
+    CHECK(windows.size() == 1 && windows[0] == "T2 19:00-20:00");
     auto partial = MatchingService::analyzeForSubjects(b, tutors, {"Toán"}, &service);
     CHECK(partial.eligibleCandidates.size() == 1 &&
-          partial.eligibleCandidates[0].freeSchedule == "T2 19:00-20:30" &&
-          partial.eligibleCandidates[0].scheduleScore == 3.8);
+          partial.eligibleCandidates[0].freeSchedule == "T2 19:00-20:00" &&
+          partial.eligibleCandidates[0].scheduleScore == 2.5);
     auto assignment = makeClass("LH003", "SV901", "GS001", TutoringClass::OPEN, "Toán", "T2 18:30-19:30");
     CHECK(!service.create(assignment, error) && error.find("trùng giờ") != string::npos);
-    assignment.setSchedule("T2 19:00-20:30");
+    assignment.setSchedule("T2 19:00-20:00");
     CHECK(service.create(assignment, error));
     CHECK(service.availableSlots(b, *tutors[0]).empty());
     auto full = MatchingService::analyzeForSubjects(b, tutors, {"Toán"}, &service);
     CHECK(full.eligibleCandidates.empty());
     auto ownHours = service.availableSlots(b, *tutors[0], "LH003");
-    CHECK(ownHours.size() == 1 && ownHours[0] == "T2 19:00-20:30");
+    CHECK(ownHours.size() == 1 && ownHours[0] == "T2 19:00-20:00");
     auto edit = *classes[2];
     edit.setSchedule("T2 19:30-20:45");
     CHECK(!service.update("LH003", edit, error) && error.find("trùng giờ") != string::npos);
@@ -642,7 +646,8 @@ static void testClassBusinessLogic() {
     string error;
 
     // Labels from older files are accepted only when importing data.
-    CHECK(!service.create(makeClass("LH001", "SV001", "GS001", TutoringClass::COMPLETED), error));
+    CHECK(!service.create(makeClass("LH001", "SV001", "GS001", "Hoàn thành"), error));
+    CHECK(!service.create(makeClass("LH001", "SV001", "GS001", "Đã khóa"), error));
     CHECK(!service.create(makeClass("LH001", "SV001", "GS001", TutoringClass::OPEN, "Toán", ""), error));
     CHECK(!service.create(makeClass("LH001", "SV001", "GS001", "Chờ xếp lịch"), error));
     CHECK(!service.create(makeClass("LH001", "SV001", "GS001", "Đang học"), error));
@@ -665,11 +670,17 @@ static void testClassBusinessLogic() {
     CHECK(!service.create(early, error));
     CHECK(!service.update("LH001", assigned, error));
     CHECK(service.create(assigned, error));
+    {
+        ContractService ledger(students, tutors, classes);
+        auto* issued = ledger.forClass("LH001");
+        CHECK(issued && issued->id == "CTC1" && issued->active);
+    }
     auto originalClass = *classes[0];
     auto future = originalClass;
     future.setStartDate("31/12/2100");
-    CHECK(service.update("LH001", future, error));
-    future.setStatus(TutoringClass::COMPLETED);
+    CHECK(!service.update("LH001", future, error)); // Hợp đồng đã được lập khi tạo lớp.
+    CHECK(classes[0]->getStartDate() == originalClass.getStartDate());
+    future.setStatus("Hoàn thành");
     CHECK(!service.update("LH001", future, error));
     CHECK(service.update("LH001", originalClass, error));
     CHECK(!service.create(makeClass("LH001", "SV002", "GS002"), error)); // duplicate ID
@@ -705,37 +716,42 @@ static void testClassBusinessLogic() {
     reassigned.setStatus("Chờ xếp lịch");
     CHECK(!service.update("LH002", reassigned, error));
     CHECK(classes[1]->getStatus() == TutoringClass::OPEN);
-    // A finished class no longer consumes capacity or marks the student matched.
-    reassigned.setStatus(TutoringClass::COMPLETED);
-    reassigned.setSchedule("T2"); // cannot introduce a clash while completing a class
+    // Không thể khóa lớp bằng cách đổi trường trạng thái trong màn hình sửa.
+    reassigned.setStatus("Hoàn thành");
     CHECK(!service.update("LH002", reassigned, error));
-    reassigned.setSchedule("T4");
-    CHECK(service.update("LH002", reassigned, error));
+    reassigned.setStatus("Đã khóa");
+    CHECK(!service.update("LH002", reassigned, error));
+    reassigned = *classes[1];
+    reassigned.setSchedule("T2"); // Trùng lịch gia sư với LH001.
+    CHECK(!service.update("LH002", reassigned, error));
+    reassigned = *classes[1];
+    CHECK(service.lockClass("LH002", error));
+    CHECK(classes.size() == 1 && !service.isAssignedTo("SV002", "GS001"));
     CHECK(tutors[0]->getCurrentStudents() == 1 && !second->getIsMatched());
+    CHECK(!service.update("LH002", reassigned, error));
     reassigned.setStartDate("02/09/2026");
     CHECK(!service.update("LH002", reassigned, error));
-    reassigned = *classes[1];
     reassigned.setSchedule("T4 18:00-19:00");
     CHECK(!service.update("LH002", reassigned, error));
-    CHECK(classes[1]->getStartDate() == "01/09/2026" && classes[1]->getSchedule() == "T4");
-    reassigned = *classes[1];
-    reassigned.setStatus(TutoringClass::OPEN);
-    CHECK(!service.update("LH002", reassigned, error));
-    CHECK(!service.canDeleteTutor("GS001")); // historical class still references tutor
+    auto locked = FileManager::lockedClasses();
+    CHECK(locked.size() == 1 && locked[0].getClassID() == "LH002" &&
+          locked[0].getStartDate() == "01/09/2026" && locked[0].getSchedule() == "T4");
+    CHECK(!service.canDeleteTutor("GS001")); // LH001 vẫn đang mở.
 
-    // Deletion of the remaining assigned class unmatches the student.
-    CHECK(service.remove("LH001", error));
+    // Khóa lớp còn lại giải phóng cả hai hồ sơ.
+    CHECK(service.lockClass("LH001", error));
     CHECK(!first->getIsMatched());
     CHECK(tutors[0]->getCurrentStudents() == 0);
     CHECK(service.canDeleteStudent("SV001") && service.canDeleteTutor("GS002"));
-    CHECK(!service.canDeleteTutor("GS001"));
-    CHECK(!service.remove("LH001", error));
+    CHECK(service.canDeleteTutor("GS001") && service.canDeleteStudent("SV002"));
+    CHECK(!service.lockClass("LH001", error));
 
     // Files agree with derived state after a successful transaction.
     auto loadedStudents = FileManager::loadStudents();
     auto loadedTutors = FileManager::loadTutors();
     auto loadedClasses = FileManager::loadClasses();
-    CHECK(loadedStudents.size() == 2 && loadedTutors.size() == 2 && loadedClasses.size() == 1);
+    CHECK(loadedStudents.size() == 2 && loadedTutors.size() == 2 && loadedClasses.empty());
+    CHECK(FileManager::lockedClasses().size() == 2);
     if (loadedStudents.size() == 2 && loadedTutors.size() == 2) {
         CHECK(!loadedStudents[0]->getIsMatched() && !loadedStudents[1]->getIsMatched());
         CHECK(loadedTutors[0]->getCurrentStudents() == 0 && loadedTutors[1]->getCurrentStudents() == 0);
@@ -785,11 +801,18 @@ static void testClassCapacityAndRollback() {
     tutors[0]->setCurrentStudents(0); // stale cached count must not permit overload
     CHECK(!service.create(extra, error));
     service.synchronize();
-    CHECK(service.remove("LH1", error));
+    CHECK(service.lockClass("LH1", error));
     CHECK(service.canReceiveStudents(*tutors[0]));
     CHECK(service.create(extra, error));
     CHECK(!service.canReceiveStudents(*tutors[0]));
-    CHECK(service.remove("LH2", error));
+    // Giới hạn nhận thêm học sinh áp dụng khi tạo lớp, kể cả sau khi mở lại lớp cũ.
+    CHECK(service.unlockClass("LH1", error));
+    CHECK(service.isAssignedTo("SV1", "GS001") && classes.size() == MatchingService::kMaxStudentsPerTutor + 1);
+    CHECK(tutors[0]->getCurrentStudents() == MatchingService::kMaxStudentsPerTutor + 1);
+    CHECK(!service.canReceiveStudents(*tutors[0]));
+    CHECK(service.lockClass("LH1", error));
+    CHECK(tutors[0]->getCurrentStudents() == MatchingService::kMaxStudentsPerTutor);
+    CHECK(service.lockClass("LH2", error));
     CHECK(service.create(makeClass("LH98", "SV1", "GS001", TutoringClass::OPEN, "Toán Lớp 10", "T2 10:00-11:00"), error));
 
     // Simulate an unwritable/missing destination and verify no in-memory class
@@ -797,7 +820,7 @@ static void testClassCapacityAndRollback() {
     size_t beforeCount = classes.size();
     int beforeStudents = tutors[0]->getCurrentStudents();
     FileManager::setDataDirectory((dir / "missing" / "subdir").string());
-    CHECK(!service.remove("LH99", error));
+    CHECK(!service.lockClass("LH99", error));
     CHECK(classes.size() == beforeCount);
     CHECK(tutors[0]->getCurrentStudents() == beforeStudents);
     CHECK(service.isAssignedTo("SV9", "GS001"));
@@ -813,7 +836,7 @@ static void testClassCapacityAndRollback() {
 
 
 static void testSubjectRegistrationAndMatching() {
-    section("Đăng ký môn -> ghép theo môn -> nhiều lớp -> hoàn thành");
+    section("Đăng ký môn -> ghép theo môn -> nhiều lớp -> khóa lớp");
     namespace fs = filesystem;
     fs::path dir = fs::temp_directory_path() / "pbl2_test_multi_subject";
     fs::remove_all(dir);
@@ -939,22 +962,19 @@ static void testSubjectRegistrationAndMatching() {
     CHECK(service.updateStudent(*s, expanded, error));
     checkMatched(true);
 
-    TutoringClass mathClass = *classes[0];
-    mathClass.setStatus(TutoringClass::COMPLETED);
-    CHECK(service.update("LH01", mathClass, error));
+    CHECK(service.lockClass("LH01", error));
     checkMatched(false);
     CHECK(s->getEnrolledClasses().size() == 1 && service.hasAssignedSubject("SV001", "Anh"));
     auto remaining = service.unmatchedSubjects(*s);
     CHECK(remaining.size() == 1 && remaining[0] == "Toán");
     CHECK(tutors[0]->getCurrentStudents() == 0 && tutors[1]->getCurrentStudents() == 1);
-    TutoringClass englishClass = *classes[1];
-    englishClass.setStatus(TutoringClass::COMPLETED);
-    CHECK(service.update("LH02", englishClass, error));
+    CHECK(service.lockClass("LH02", error));
     checkMatched(false);
     CHECK(service.unmatchedSubjects(*s).size() == 2);
     CHECK(tutors[0]->getCurrentStudents() == 0 && tutors[1]->getCurrentStudents() == 0);
     CHECK(!service.hasAssignedSubject("SV001", "toan"));
-    CHECK(!service.canDeleteStudent("SV001")); // historical class still retained
+    CHECK(classes.empty() && service.canDeleteStudent("SV001"));
+    CHECK(FileManager::lockedClasses().size() == 2);
 
     for (size_t i = 0; i < students.size(); ++i) delete students[i];
     for (size_t i = 0; i < tutors.size(); ++i) delete tutors[i];
@@ -1017,7 +1037,7 @@ static void testTutorReadiness() {
     draft = *tutor;
     draft.setIsAvailable(false);
     CHECK(service.updateTutor(*tutor, draft, error));
-    CHECK(service.remove("LH2", error));
+    CHECK(service.lockClass("LH2", error));
     CHECK(!service.canReceiveStudents(*tutor) && !later.getIsMatched());
     checkStoredIntent(false, 1);
     draft.setIsAvailable(true);
@@ -1032,8 +1052,7 @@ static void testTutorReadiness() {
     wholeDay.setSchedule("T2");
     CHECK(service.update("LH1", wholeDay, error));
     CHECK(!service.canReceiveStudents(*tutor));
-    wholeDay.setStatus(TutoringClass::COMPLETED);
-    CHECK(service.update("LH1", wholeDay, error));
+    CHECK(service.lockClass("LH1", error));
     CHECK(service.canReceiveStudents(*tutor) && !early.getIsMatched());
     checkStoredIntent(true, 0);
     for (auto* item : classes) delete item;
@@ -1042,7 +1061,7 @@ static void testTutorReadiness() {
 }
 
 static void testClassStatusMigration() {
-    section("Hai trạng thái lớp và chuyển đổi yêu cầu tìm gia sư cũ");
+    section("Chuyển lớp hoàn thành sang danh sách khóa và lưu trữ yêu cầu tìm gia sư cũ");
     namespace fs = filesystem;
     auto dir = fs::temp_directory_path() / "tutorflow_two_class_statuses";
     fs::remove_all(dir);
@@ -1072,7 +1091,10 @@ static void testClassStatusMigration() {
     CHECK(contents(path) == original && !fs::exists(archive));
     ClassService service(students, tutors, classes);
     service.synchronize();
-    CHECK(classes.size() == 2 && service.countInvalidClasses() == 0);
+    CHECK(classes.size() == 1 && service.countInvalidClasses() == 0);
+    auto locked = FileManager::lockedClasses();
+    CHECK(locked.size() == 1 && locked[0].getClassID() == "LH002" &&
+          locked[0].getStatus() == TutoringClass::OPEN);
     CHECK(!student.getIsMatched() && service.unmatchedSubjects(student).size() == 1);
     CHECK(!service.hasAssignedSubject("SV900", "Anh"));
     CHECK(service.isAssignedTo("SV900", "GS1") && !service.isAssignedTo("SV900", "GS2"));
@@ -1081,11 +1103,10 @@ static void testClassStatusMigration() {
     string error;
     auto english = makeClass("LH009", "SV900", "GS2", TutoringClass::OPEN, "Anh", "T4");
     CHECK(!service.create(english, error));
-    if (classes.size() == 2) {
+    if (classes.size() == 1) {
         CHECK(classes[0]->getStatus() == TutoringClass::OPEN && classes[0]->getSchedule().empty());
-        CHECK(classes[1]->getStatus() == TutoringClass::COMPLETED);
         auto revised = *classes[0];
-        revised.setStartDate("02/09/2026");
+        revised.setUpdatedAt("02/09/2026");
         // A failed archive must leave the class file and in-memory edit intact.
         { ofstream blocked(dir / "archive"); blocked << "blocked"; }
         CHECK(!service.update("LH001", revised, error));
@@ -1097,6 +1118,8 @@ static void testClassStatusMigration() {
         CHECK(contents(archive) == original);
         CHECK(contents(path).find("Cần gia sư") == string::npos);
         CHECK(contents(path).find("Chờ xếp lịch") == string::npos);
+        CHECK(contents(path).find("Hoàn thành") == string::npos);
+        CHECK(contents(path).find("LOCKED|LH002|") != string::npos);
         CHECK(contents(path).find(TutoringClass::OPEN) != string::npos);
         CHECK(service.nextClassId() == "LH010");
         revised.setSchedule("T2");
@@ -1109,7 +1132,8 @@ static void testClassStatusMigration() {
         CHECK(contents(archive) == original);
     }
     auto saved = FileManager::loadClasses();
-    CHECK(FileManager::storageError().empty() && saved.size() == 3);
+    CHECK(FileManager::storageError().empty() && saved.size() == 2);
+    CHECK(FileManager::lockedClasses().size() == 1);
     for (auto* item : saved) delete item;
 
     // No orphan or contract reference may be silently discarded.
@@ -1128,7 +1152,7 @@ static void testClassStatusMigration() {
     CHECK(ScheduleUtils::valid("T8") && ScheduleUtils::canonical("T8") == "cn");
     checkBlocked("LH011|SV900||10 - Anh|T9|01/09/2026|Cần gia sư|150000|01/09/2026|01/09/2026\n");
     checkBlocked("LH011|SV999||10 - Anh|T4|01/09/2026|Cần gia sư|150000|01/09/2026|01/09/2026\n");
-    { ofstream out(dir / "contracts.txt"); out << "C|CTC1|CLASS|LH009|01/09/2026|150000|0|0|\n"; }
+    { ofstream out(dir / "contracts.txt"); out << "C|CTC9|CLASS|LH009|01/09/2026|150000|0|0|\n"; }
     checkBlocked(request);
     for (auto* item : classes) delete item;
     for (auto* item : tutors) delete item;
@@ -1266,24 +1290,37 @@ static void testSubjectAndScheduleRules() {
     fs::remove_all(dir);
 }
 
-static void testTransactionJournalRecovery() {
-    section("Giao dịch nhiều file + khôi phục sau khi bị ngắt");
+static void checkTransactionJournalRecovery(bool withContracts) {
     namespace fs = filesystem;
-    fs::path dir = fs::temp_directory_path() / "tutorflow_txn_recovery";
+    fs::path dir = fs::temp_directory_path() /
+                   (withContracts ? "tutorflow_txn_recovery_v2" : "tutorflow_txn_recovery");
     fs::remove_all(dir);
     fs::create_directories(dir);
     FileManager::setDataDirectory(dir.string());
-    string names[] = {"student.txt", "tutor.txt", "class.txt"};
+    Vector<string> names{"student.txt", "tutor.txt", "class.txt"};
+    if (withContracts) names.push_back("contracts.txt");
+    const string flags = withContracts ? "v21111\n" : "v1111\n";
     for (auto& name : names) {
         ofstream out(dir / name);
         out << "old-" << name << "\n";
         ofstream backup(dir / (name + ".backup"));
         backup << "old-" << name << "\n";
     }
-    // Emulate a failure after replacing the first two files but BEFORE COMMITTED.
+    // Giả lập dừng đột ngột trước khi xác nhận giao dịch.
     { ofstream out(dir / "student.txt"); out << "new-student\n"; }
     { ofstream out(dir / "tutor.txt"); out << "new-tutor\n"; }
-    { ofstream journal(dir / ".tutorflow_pending"); journal << "v1111\n"; }
+    { ofstream journal(dir / ".tutorflow_pending"); journal << flags; }
+    if (withContracts) {
+        { ofstream out(dir / "class.txt"); out << "new-class\n"; }
+        { ofstream out(dir / "contracts.txt"); out << "new-contracts\n"; }
+        // Không được phục hồi dở dang nếu thiếu bản sao của tệp cuối cùng.
+        fs::remove(dir / "contracts.txt.backup");
+        CHECK(!FileManager::recoverIfNeeded());
+        string line;
+        { ifstream in(dir / "student.txt"); getline(in, line); }
+        CHECK(line == "new-student");
+        { ofstream backup(dir / "contracts.txt.backup"); backup << "old-contracts.txt\n"; }
+    }
     CHECK(FileManager::recoverIfNeeded());
     for (auto& name : names) {
         string line;
@@ -1298,28 +1335,36 @@ static void testTransactionJournalRecovery() {
         { ofstream out(dir / name); out << "new-" << name << "\n"; }
         { ofstream backup(dir / (name + ".backup")); backup << "old-" << name << "\n"; }
     }
-    { ofstream journal(dir / ".tutorflow_pending"); journal << "v1111\n"; }
+    { ofstream journal(dir / ".tutorflow_pending"); journal << flags; }
     { ofstream journal(dir / ".tutorflow_committed"); journal << "committed\n"; }
     CHECK(FileManager::recoverIfNeeded());
     for (auto& name : names) {
         string line; ifstream in(dir / name); getline(in, line);
         CHECK(line == string("new-") + name);
+        CHECK(!fs::exists(dir / (name + ".backup")));
     }
     CHECK(!fs::exists(dir / ".tutorflow_pending"));
+    CHECK(!fs::exists(dir / ".tutorflow_committed"));
 
     // Broken journal/backups => refuse to overwrite or remove existing data.
-    { ofstream journal(dir / ".tutorflow_pending"); journal << "v1111\n"; }
+    { ofstream journal(dir / ".tutorflow_pending"); journal << flags; }
     CHECK(!FileManager::recoverIfNeeded());
     CHECK(!FileManager::recoveryError().empty());
     CHECK(fs::exists(dir / "student.txt"));
     fs::remove_all(dir);
 }
 
+static void testTransactionJournalRecovery() {
+    section("Khôi phục giao dịch ba tệp (v1) và bốn tệp có hợp đồng (v2)");
+    checkTransactionJournalRecovery(false);
+    checkTransactionJournalRecovery(true);
+}
+
 static void checkDemoBalance(Vector<Student*>& students, Vector<Tutor*>& tutors,
                              Vector<TutoringClass*>& classes, ClassService& service,
                              ContractService& ledger) {
     // Equal groups apply only to the reproducible demo. The live data may change.
-    size_t matched = 0, ready = 0, opened = 0, active = 0;
+    size_t matched = 0, ready = 0, active = 0;
     for (auto* student : students) {
         if (student->getIsMatched()) {
             ++matched;
@@ -1333,52 +1378,74 @@ static void checkDemoBalance(Vector<Student*>& students, Vector<Tutor*>& tutors,
     CHECK(matched > 0 && matched * 2 == students.size());
     CHECK(ready > 0 && ready * 2 == tutors.size());
 
-    // All 12 grades have equal numbers of open and completed classes.
+    // Mỗi khối có số lớp mở và lớp khóa bằng nhau, kể cả khi đọc bộ mẫu cũ.
+    auto locked = FileManager::lockedClasses();
+    const auto total = classes.size() + locked.size();
+    CHECK(classes.size() == 48 && locked.size() == 48);
+    CHECK(ledger.contracts().size() == total && ledger.deletedContracts().empty());
     array<size_t, 13> starts{}, byGrade{}, openByGrade{};
-    for (auto* cls : classes) {
-        int grade = TextUtils::toInt(cls->getGrade());
+    auto checkLesson = [&](TutoringClass& cls, bool open) {
+        CHECK(cls.getStatus() == TutoringClass::OPEN);
+        const auto* record = ledger.forClass(cls.getClassID());
+        CHECK(record && record->id == "CTC" + to_string(stoi(cls.getClassID().substr(2))));
+        CHECK(record && record->active == open);
+        int grade = TextUtils::toInt(cls.getGrade());
         CHECK(grade >= 1 && grade <= 12);
-        if (grade < 1 || grade > 12) continue;
+        if (grade < 1 || grade > 12) return;
         ++byGrade[grade];
-        if (ClassService::isAssigned(*cls)) {
-            ++opened;
-            ++openByGrade[grade];
-        }
-        CHECK(cls->getStartDate().substr(6) == "2026");
-        ++starts[stoi(cls->getStartDate().substr(3, 2))];
+        if (open) ++openByGrade[grade];
+        CHECK(cls.getStartDate().substr(6) == "2026");
+        ++starts[stoi(cls.getStartDate().substr(3, 2))];
+    };
+    for (auto* cls : classes) {
+        CHECK(ClassService::isAssigned(*cls));
+        checkLesson(*cls, true);
     }
-    CHECK(opened > 0 && opened * 2 == classes.size());
+    for (auto& cls : locked) checkLesson(cls, false);
     for (int grade = 1; grade <= 12; ++grade) {
-        CHECK(byGrade[grade] > 0 && byGrade[grade] * 12 == classes.size());
+        CHECK(byGrade[grade] > 0 && byGrade[grade] * 12 == total);
         CHECK(openByGrade[grade] * 2 == byGrade[grade]);
     }
 
-    // Each month demonstrates all three payment states of active contracts.
+    // Phiếu của lớp đã khóa vẫn tính vào doanh thu, nhưng không còn số tiền phải thu.
+    size_t noFee = 0, canceled = 0, canceledWithPayments = 0;
     array<size_t, 13> unpaid{}, partial{}, full{};
     for (auto& contract : ledger.contracts()) {
         auto paid = ledger.totalPaid(contract.id);
+        CHECK(contract.issuedDate.substr(6) == "2026");
         if (!contract.active) {
-            CHECK(paid == 0);
+            ++canceled;
+            CHECK(ledger.outstanding(contract.id) == 0);
+            if (!paid) continue;
+            ++canceledWithPayments;
+        } else {
+            ++active;
+            CHECK(ledger.outstanding(contract.id) == contract.commission - paid);
+        }
+        if (contract.commission == 0) {
+            ++noFee;
+            CHECK(paid == 0 && ledger.outstanding(contract.id) == 0);
             continue;
         }
-        ++active;
-        CHECK(contract.issuedDate.substr(6) == "2026");
         int month = stoi(contract.issuedDate.substr(3, 2));
         if (!paid) ++unpaid[month];
-        else if (ledger.outstanding(contract.id) > 0) ++partial[month];
+        else if (paid < contract.commission) ++partial[month];
         else ++full[month];
     }
-    CHECK(active > 0 && active * 2 == ledger.contracts().size());
-    auto monthlyAverage = classes.size() / 12;
+    CHECK(active == 48 && canceled == 48 && noFee == 24);
+    CHECK(canceledWithPayments == 8);
+    auto monthlyAverage = total / 12;
     int64_t revenue = 0;
     for (int month = 1; month <= 12; ++month) {
         CHECK(starts[month] > 0 && starts[month] + 1 >= monthlyAverage && starts[month] <= monthlyAverage + 1);
-        CHECK(unpaid[month] > 0 && unpaid[month] == partial[month] && partial[month] == full[month]);
+        CHECK(partial[month] == 1 && full[month] == 1);
+        CHECK(unpaid[month] == (month <= 4 ? 0u : 1u));
         auto collected = ledger.revenueByMonth(2026, month);
         CHECK(collected > 0);
         revenue += collected;
     }
     CHECK(revenue == ledger.totalRevenue());
+    CHECK(ledger.payments().size() == 24 && revenue == 7750000);
 }
 
 static void checkSampleData(filesystem::path data, bool demo) {
@@ -1406,7 +1473,7 @@ static void checkSampleData(filesystem::path data, bool demo) {
     }
     for (auto* cls : classes) {
         CHECK(!cls->getTutorID().empty());
-        CHECK(cls->getStatus() == TutoringClass::OPEN || cls->getStatus() == TutoringClass::COMPLETED);
+        CHECK(cls->getStatus() == TutoringClass::OPEN);
     }
     CHECK(service.countDuplicateAssignments() == 0);
     CHECK(service.countBrokenReferences() == 0);
@@ -1512,7 +1579,21 @@ static void testClassContractRules() {
     Vector<TutoringClass*> classes{&lesson};
     ContractService ledger(students, tutors, classes);
     string error;
-    ContractRecord contract{"CTC1", "CLASS", "LH720", localDate(-2), 150000, 400000, true, ""};
+    ContractRecord contract{"CTC720", "CLASS", "LH720", localDate(-2), 150000, 400000, true, ""};
+    CHECK(ContractService::classContractId("LH001") == "CTC1");
+    CHECK(ContractService::classContractId("LH094") == "CTC94");
+    CHECK(ContractService::classContractId("LH1000") == "CTC1000");
+    for (const string badId : {"", "LH", "LH000", "LH09A", "GS094", "LH-1"}) {
+        CHECK(ContractService::classContractId(badId).empty());
+    }
+    CHECK(ledger.nextId("CLASS").empty());
+    CHECK(ContractService::makeNextId(ledger.contracts(), "CLASS").empty());
+    for (const string wrongId : {"CTC1", "CTC0720"}) {
+        auto wrongCode = contract;
+        wrongCode.id = wrongId;
+        CHECK(!ledger.create(wrongCode, error));
+        CHECK(ledger.contracts().empty());
+    }
 
     lesson.setStudentID("SV404");
     CHECK(!ledger.create(contract, error));
@@ -1554,17 +1635,18 @@ static void testClassContractRules() {
     CHECK(ledger.update(contract.id, contract, error));
     CHECK(ledger.outstanding(contract.id) == 250000);
 
-    CHECK(ledger.cancel(contract.id, error));
-    CHECK(!ledger.cancel(contract.id, error));
+    // Không cho phép hủy riêng hợp đồng khi lớp vẫn đang mở.
+    CHECK(!ledger.cancel(contract.id, error) && !error.empty());
     contract.active = false;
-    contract.notes = "Sửa sau khi hủy";
+    contract.notes = "Thử hủy qua cập nhật";
     CHECK(!ledger.update(contract.id, contract, error));
     CHECK(!ledger.remove(contract.id, error));
     CHECK(ledger.reload(error));
-    CHECK(ledger.outstanding(contract.id) == 0);
+    CHECK(ledger.outstanding(contract.id) == 250000);
     CHECK(ledger.totalRevenue() == receipt.amount);
     auto* saved = ledger.find(contract.id);
-    CHECK(saved && !saved->active && saved->notes.empty() && saved->issuedDate == receipt.paidDate);
+    CHECK(saved && saved->active && !saved->canceledWithClass &&
+          saved->notes.empty() && saved->issuedDate == receipt.paidDate);
 
     // Đổi mã hợp đồng vẫn không được tạo liên kết thứ hai với cùng lớp.
     {
@@ -1614,12 +1696,12 @@ static void testContractModule() {
     CHECK(contracts.create(item, error));
     CHECK(contracts.contracts().size() == 1);
     string classContract = contracts.contracts()[0].id;
-    CHECK(classContract == "CTC1");
+    CHECK(classContract == "CTC710");
     CHECK(contracts.outstanding(classContract) == 400000);
     CHECK(!contracts.create(item, error));  // one agreement per class
     CHECK(contracts.hasReference("CLASS", "LH710"));
     CHECK(ContractService::hasSavedReference("CLASS", "LH710"));
-    CHECK(!ClassService(students, tutors, classes).remove("LH710", error));
+    CHECK(contracts.find(classContract) && contracts.find(classContract)->active);
     CHECK(classes.size() == 1);
 
     item.type="STUDENT"; item.referenceId="SV711"; item.hourlyRate=0;
@@ -1675,18 +1757,42 @@ static void testContractModule() {
     change.commission=400000;
     change.referenceId="LH777";
     CHECK(!contracts.update(classContract,change,error)); // immutable link
-    CHECK(contracts.cancel(classContract,error));
-    CHECK(!contracts.find(classContract)->active);
-    CHECK(!contracts.addPayment(payment,error)); // cancelled
-    change=*contracts.find(classContract);
-    change.active=true;
-    CHECK(!contracts.update(classContract,change,error));
+    CHECK(!contracts.cancel(classContract, error));
+    CHECK(contracts.find(classContract) && contracts.find(classContract)->active);
+    change = *contracts.find(classContract);
+    change.active = false;
+    CHECK(!contracts.update(classContract, change, error));
+
+    // Chỉ khóa lớp mới hủy hợp đồng. Hai khoản thu vẫn thuộc hợp đồng cũ.
+    ClassService service(students, tutors, classes);
+    service.synchronize();
+    CHECK(FileManager::saveAll(students, tutors, classes));
+    CHECK(service.lockClass("LH710", error));
+    CHECK(classes.empty() && !s->getIsMatched() && tutors[0]->getCurrentStudents() == 0);
+    CHECK(contracts.reload(error));
+    CHECK(contracts.find(classContract) && !contracts.find(classContract)->active &&
+          contracts.find(classContract)->canceledWithClass);
+    CHECK(!contracts.addPayment(payment, error));
+    change.active = true;
+    CHECK(!contracts.update(classContract, change, error));
+    CHECK(contracts.totalPaid(classContract) == 400000);
+    CHECK(contracts.find("CTS1") && contracts.find("CTS1")->active);
+    CHECK(contracts.find("CTT1") && contracts.find("CTT1")->active);
 
     ContractService reopened(students,tutors,classes);
     CHECK(reopened.contracts().size()==3);
     CHECK(reopened.payments().size()==2);
     CHECK(reopened.totalRevenue()==400000);
     CHECK(reopened.find(classContract) && !reopened.find(classContract)->active);
+    CHECK(service.unlockClass("LH710", error));
+    CHECK(reopened.reload(error));
+    const auto* restored = reopened.find(classContract);
+    CHECK(restored && restored->active && !restored->canceledWithClass && restored->referenceId == "LH710" &&
+          restored->issuedDate == "01/11/2026" && restored->hourlyRate == 150000 &&
+          restored->commission == 400000 && restored->notes == "Hop dong lop Toan");
+    CHECK(reopened.contracts().size() == 3 && reopened.payments().size() == 2);
+    CHECK(reopened.totalPaid(classContract) == 400000 && reopened.outstanding(classContract) == 0);
+    CHECK(reopened.totalRevenue() == 400000);
     CHECK(reopened.remove("CTS1",error)); // no payment: can remove
     CHECK(!reopened.hasReference("STUDENT","SV711"));
     CHECK(ClassService(students,tutors,classes).canDeleteStudent("SV711"));
@@ -1731,6 +1837,7 @@ static void testContractModule() {
     { ofstream f(dir / "contracts.txt",ios::trunc);f << "C|bad|record\n"; }
     ContractService corrupt(students,tutors,classes);
     CHECK(!corrupt.reload(error));
+    CHECK(!corrupt.ensureClassContracts(error));
     CHECK(!corrupt.create(item,error));
     {
         ifstream f(dir / "contracts.txt");string raw;
@@ -1773,7 +1880,7 @@ static void testFailClosedStorageAndOrdering() {
     };
     // Existing insertion order must remain unchanged after a failed transaction.
     FileManager::setDataDirectory((dir / "missing" / "nested").string());
-    CHECK(!service.remove("LH1",error));
+    CHECK(!service.lockClass("LH1",error));
     CHECK(classes.size() == 2 && classes[0]->getClassID() == "LH1" &&
           classes[1]->getClassID() == "LH2");
     FileManager::setDataDirectory(dir.string());
@@ -1800,6 +1907,19 @@ static void testFailClosedStorageAndOrdering() {
     CHECK(!FileManager::storageError().empty());
     CHECK(!FileManager::saveAll(students, tutors, classes));
     for (auto* student : partiallyLoaded) delete student;
+
+    // Không được bỏ qua mốc sai rồi coi là hồ sơ cũ và tính lại từ đầu.
+    for (const auto* suffix : {"|gradeYear=20A6", "|locked=true|gradeYear=1899",
+                              "|gradeYear=2026|gradeYear=2027"}) {
+        const string bad = students[0]->toString() + suffix + "\n";
+        { ofstream out(dir / "student.txt", ios::binary | ios::trunc); out << bad; }
+        FileManager::setDataDirectory(dir.string());
+        auto invalid = FileManager::loadStudents();
+        // Hồ sơ vẫn xem được trong phiên chỉ đọc.
+        CHECK(invalid.size() == 1 && invalid[0]->getGradeYear() == 0 && !FileManager::storageError().empty());
+        CHECK(!FileManager::saveAll(students, tutors, classes) && contents(dir / "student.txt") == bad);
+        for (auto* student : invalid) delete student;
+    }
 
     // An invalid tutor row cannot disappear during a later save.
     { ofstream out(dir / "student.txt", ios::binary|ios::trunc); out << originalStudents; }
@@ -1902,6 +2022,1227 @@ static void testContractFailureRollbackAndFailClosedReference() {
     FileManager::setDataDirectory("");
 }
 
+static void testSoftDeleteAndRestore() {
+    section("Khóa và mở lại lớp, đồng bộ hợp đồng và phục hồi hồ sơ cũ");
+    namespace fs = filesystem;
+    auto dir = fs::temp_directory_path() / ("tutorflow_trash_" + to_string(time(nullptr)));
+    bool created = fs::create_directory(dir);
+    CHECK(created);
+    if (!created) return;
+    FileManager::setDataDirectory(dir.string());
+
+    const string slot = "T2 18:00-19:00";
+    Vector<Student*> students{new Student(makeStudent({"Toán"}, "Hải Châu", slot, "200000"))};
+    Vector<Tutor*> tutors{makeTutor("GS900", "Nam", {"Toán"}, 4, "150000", slot, {"Hải Châu"})};
+    Vector<TutoringClass*> classes;
+    ClassService service(students, tutors, classes);
+    ContractService ledger(students, tutors, classes);
+    string error;
+    auto clearLists = [&] {
+        for (auto* item : classes) delete item;
+        for (auto* item : tutors) delete item;
+        for (auto* item : students) delete item;
+        classes.clear();
+        tutors.clear();
+        students.clear();
+    };
+    auto reopen = [&] {
+        clearLists();
+        FileManager::setDataDirectory(dir.string());
+        students = FileManager::loadStudents();
+        tutors = FileManager::loadTutors();
+        classes = FileManager::loadClasses();
+        CHECK(FileManager::storageError().empty() && FileManager::skippedLineCount() == 0);
+        CHECK(ledger.reload(error));
+    };
+    auto containsRow = [&](string name, string expected) {
+        ifstream in(dir / name);
+        string line;
+        while (getline(in, line)) {
+            if (line == expected) return true;
+        }
+        return false;
+    };
+
+    auto bytes = [&](string name) {
+        ifstream input(dir / name, ios::binary);
+        return string(istreambuf_iterator<char>(input), istreambuf_iterator<char>());
+    };
+    auto snapshot = [&] {
+        return array<string, 4>{bytes("student.txt"), bytes("tutor.txt"),
+                                bytes("class.txt"), bytes("contracts.txt")};
+    };
+    auto checkFailedWrite = [&](auto operation) {
+        auto before = snapshot();
+        { ofstream block(dir / "contracts.txt.stage"); block << "busy"; }
+        CHECK(!operation());
+        fs::remove(dir / "contracts.txt.stage");
+        CHECK(snapshot() == before);
+    };
+
+    string studentRow = students[0]->toString(), tutorRow = tutors[0]->toString();
+    auto lesson = makeClass("LH900", "SV900", "GS900", TutoringClass::OPEN, "10 - Toán", slot);
+    lesson.setGrade("10");
+    lesson.setStartDate("08/09/2026"); // Phân biệt ngày tạo lớp với ngày bắt đầu học.
+    CHECK(FileManager::saveAll(students, tutors, classes));
+    checkFailedWrite([&] { return service.create(lesson, error); });
+    CHECK(classes.empty() && !students[0]->getIsMatched() && tutors[0]->getCurrentStudents() == 0);
+    CHECK(!fs::exists(dir / "contracts.txt"));
+    reopen();
+    CHECK(classes.empty() && ledger.contracts().empty());
+    CHECK(service.create(lesson, error));
+    CHECK(!service.removeStudent("SV900", error));
+    CHECK(!service.removeTutor("GS900", error));
+    CHECK(ledger.reload(error));
+    const auto* generated = ledger.find("CTC900");
+    CHECK(ledger.contracts().size() == 1 && generated && generated->type == "CLASS" &&
+          generated->active && generated->referenceId == "LH900" &&
+          generated->issuedDate == lesson.getCreatedAt() && generated->hourlyRate == 150000 &&
+          generated->commission == 0);
+    CHECK(!ledger.remove("CTC900", error));
+    ContractRecord contract{"CTC900", "CLASS", "LH900", "02/09/2026", 150000, 400000, true, "Đợt 1"};
+    CHECK(ledger.update("CTC900", contract, error));
+
+    // Khóa lớp giải phóng lịch, sĩ số và hủy hiệu lực hợp đồng chưa có khoản thu.
+    CHECK(service.lockClass("LH900", error));
+    CHECK(ledger.reload(error));
+    CHECK(ledger.find("CTC900") && !ledger.find("CTC900")->active);
+    CHECK(ledger.outstanding("CTC900") == 0 && ledger.payments().empty());
+    CHECK(!ledger.remove("CTC900", error));
+    CHECK(ContractService::hasSavedReference("CLASS", "LH900"));
+    CHECK(classes.empty() && !service.isAssignedTo("SV900", "GS900"));
+    CHECK(students.size() == 1 && !students[0]->getIsMatched());
+    CHECK(tutors.size() == 1 && tutors[0]->getCurrentStudents() == 0 && service.canReceiveStudents(*tutors[0]));
+    CHECK(service.removeStudent("SV900", error));
+    CHECK(service.removeTutor("GS900", error));
+    CHECK(students.empty() && tutors.empty());
+
+    // Cả hai đường ghi phải giữ nguyên bản ghi trong thùng rác, kể cả các cột trống.
+    FileManager::saveStudents(students);
+    FileManager::saveTutors(tutors);
+    FileManager::saveClasses(classes);
+    CHECK(FileManager::saveAll(students, tutors, classes));
+    CHECK(containsRow("student.txt", "DELETED|" + studentRow));
+    CHECK(containsRow("tutor.txt", "DELETED|" + tutorRow));
+    CHECK(containsRow("class.txt", "LOCKED|" + lesson.toString()));
+    CHECK(containsRow("contracts.txt", "C|CTC900|CLASS|LH900|02/09/2026|150000|400000|0|Đợt 1|CLASS"));
+    reopen();
+    CHECK(students.empty() && tutors.empty() && classes.empty() && ledger.contracts().size() == 1);
+    auto deletedStudents = FileManager::deletedStudents();
+    auto deletedTutors = FileManager::deletedTutors();
+    auto lockedClasses = FileManager::lockedClasses();
+    CHECK(deletedStudents.size() == 1 && deletedStudents[0].toString() == studentRow);
+    CHECK(deletedTutors.size() == 1 && deletedTutors[0].toString() == tutorRow);
+    CHECK(lockedClasses.size() == 1 && lockedClasses[0].toString() == lesson.toString());
+    CHECK(ledger.deletedContracts().empty() && ledger.find("CTC900") && !ledger.find("CTC900")->active);
+    CHECK(service.nextStudentId() == "SV901" && service.nextTutorId() == "GS901");
+    CHECK(service.nextClassId() == "LH901");
+
+    // Thiếu hồ sơ hoặc lớp liên quan thì giữ bản ghi trong thùng rác.
+    CHECK(!ledger.restore("CTC900", error));
+    CHECK(!service.unlockClass("LH900", error));
+    // Mô phỏng lỗi ghi đồng bộ khi khôi phục hồ sơ.
+    { ofstream block(dir / "student.txt.stage"); block << "busy"; }
+    CHECK(!service.restoreStudent("SV900", error));
+    CHECK(students.empty() && FileManager::deletedStudents().size() == 1);
+    fs::remove(dir / "student.txt.stage");
+    CHECK(service.restoreStudent("SV900", error));
+    CHECK(!service.restoreStudent("SV900", error));
+    CHECK(!service.unlockClass("LH900", error));
+    CHECK(service.restoreTutor("GS900", error));
+    CHECK(!service.restoreTutor("GS900", error));
+    CHECK(!service.create(lesson, error));  // Không dùng lại mã lớp đã khóa.
+    reopen();
+    const int today = Validator::localToday();
+    const int restoredYear = GradeUtils::schoolYear(today / 10000, today / 100 % 100);
+    CHECK(students.size() == 1 && students[0]->toString() == studentRow + "|gradeYear=" + to_string(restoredYear));
+    CHECK(tutors.size() == 1 && tutors[0]->toString() == tutorRow);
+    CHECK(FileManager::deletedStudents().empty() && FileManager::deletedTutors().empty());
+
+    // Trong lúc LH900 bị khóa, một học sinh khác đã đặt đúng giờ của gia sư.
+    auto* other = new Student(makeStudent({"Toán"}, "Hải Châu", slot, "200000"));
+    other->setPersonID("SV901");
+    students.push_back(other);
+    CHECK(service.create(makeClass("LH901", "SV901", "GS900", TutoringClass::OPEN, "Toán", slot), error));
+    CHECK(service.unlockClass("LH900", error));
+    CHECK(!service.unlockClass("LH900", error)); // Cùng mã chỉ có một lớp đang mở.
+    CHECK(classes.size() == 2 && service.isAssignedTo("SV901", "GS900") && service.isAssignedTo("SV900", "GS900"));
+    CHECK(classes.size() == 2 && classes[0]->getSchedule() == slot && classes[1]->getSchedule() == slot);
+    CHECK(ledger.reload(error) && ledger.contracts().size() == 2);
+    CHECK(ledger.find("CTC900") && ledger.find("CTC900")->active && ledger.outstanding("CTC900") == 400000);
+    CHECK(ledger.find("CTC901") && ledger.find("CTC901")->active && ledger.find("CTC901")->referenceId == "LH901");
+    CHECK(service.lockClass("LH901", error));
+    reopen();
+    CHECK(classes.size() == 1 && classes[0]->toString() == lesson.toString());
+    CHECK(service.isAssignedTo("SV900", "GS900") && service.countInvalidClasses() == 0);
+    CHECK(tutors.size() == 1 && tutors[0]->getCurrentStudents() == 1);
+    CHECK(students.size() == 2 && students[0]->getIsMatched() && !students[1]->getIsMatched());
+    lockedClasses = FileManager::lockedClasses();
+    CHECK(lockedClasses.size() == 1 && lockedClasses[0].getClassID() == "LH901");
+
+    // Khôi phục đúng hợp đồng cũ. Lớp bị khóa sau đó vẫn giữ hợp đồng đã hủy.
+    CHECK(ledger.contracts().size() == 2 && ledger.deletedContracts().empty());
+    CHECK(ledger.find("CTC900") && ledger.find("CTC900")->active && ledger.outstanding("CTC900") == 400000);
+    CHECK(ledger.find("CTC901") && !ledger.find("CTC901")->active);
+    CHECK(!ledger.remove("CTC901", error));
+    auto replacement = contract;
+    replacement.id.clear();
+    CHECK(!ledger.create(replacement, error));
+    CHECK(!ledger.restore("CTC900", error));
+    CHECK(ledger.addPayment({"PAY1", "CTC900", "02/09/2026", 100000, ""}, error));
+    CHECK(!ledger.remove("CTC900", error));
+
+    // Lỗi ghi tệp hợp đồng phải giữ nguyên cả bốn tệp và các liên kết trong bộ nhớ.
+    const string activeLedger = bytes("contracts.txt");
+    checkFailedWrite([&] { return service.lockClass("LH900", error); });
+    CHECK(service.isAssignedTo("SV900", "GS900"));
+    CHECK(students.size() == 2 && students[0]->getIsMatched());
+    CHECK(tutors.size() == 1 && tutors[0]->getCurrentStudents() == 1);
+    reopen();
+    CHECK(ledger.find("CTC900") && ledger.find("CTC900")->active);
+    CHECK(ledger.totalPaid("CTC900") == 100000 && ledger.outstanding("CTC900") == 300000);
+
+    // Đã thu một phần: giữ phí, biên nhận và doanh thu, không thu phần còn lại.
+    CHECK(service.lockClass("LH900", error));
+    reopen();
+    CHECK(classes.empty() && !service.isAssignedTo("SV900", "GS900"));
+    CHECK(students.size() == 2 && !students[0]->getIsMatched());
+    CHECK(tutors.size() == 1 && tutors[0]->getCurrentStudents() == 0);
+    CHECK(containsRow("class.txt", "LOCKED|" + lesson.toString()));
+    CHECK(ledger.contracts().size() == 2 && ledger.find("CTC900") && ledger.find("CTC900")->notes == contract.notes);
+    auto* canceled = ledger.find("CTC900");
+    CHECK(canceled && !canceled->active && canceled->referenceId == "LH900" &&
+          canceled->hourlyRate == 150000 && canceled->commission == 400000);
+    CHECK(ledger.deletedContracts().empty() && ledger.find("CTC901") && !ledger.find("CTC901")->active);
+    CHECK(ledger.payments().size() == 1 && ledger.payments()[0].id == "PAY1");
+    CHECK(ledger.totalPaid("CTC900") == 100000 && ledger.outstanding("CTC900") == 0);
+    CHECK(ledger.totalRevenue() == 100000 && ledger.revenueByMonth(2026, 9) == 100000);
+    CHECK(!ledger.addPayment({"PAY2", "CTC900", "03/09/2026", 50000, ""}, error));
+    CHECK(!ledger.remove("CTC900", error));
+
+    // Tệp cũ còn để hợp đồng có hiệu lực dù lớp đã khóa. Dừng thu ngay khi đọc.
+    string validLedger = bytes("contracts.txt");
+    { ofstream out(dir / "contracts.txt", ios::binary); out << activeLedger; }
+    CHECK(ledger.reload(error));
+    CHECK(ledger.find("CTC900") && !ledger.find("CTC900")->active && ledger.find("CTC900")->canceledWithClass);
+    CHECK(ledger.outstanding("CTC900") == 0 && ledger.totalRevenue() == 100000);
+    CHECK(ledger.ensureClassContracts(error));
+    CHECK(bytes("contracts.txt") == validLedger);
+    CHECK(ledger.reload(error));
+    checkFailedWrite([&] { return service.unlockClass("LH900", error); });
+    CHECK(classes.empty() && !students[0]->getIsMatched() && tutors[0]->getCurrentStudents() == 0);
+    reopen();
+    CHECK(classes.empty() && ledger.find("CTC900") && !ledger.find("CTC900")->active);
+    CHECK(service.unlockClass("LH900", error));
+    reopen();
+    CHECK(service.isAssignedTo("SV900", "GS900"));
+    auto* restored = ledger.find("CTC900");
+    CHECK(restored && restored->active && restored->referenceId == contract.referenceId &&
+          restored->issuedDate == contract.issuedDate && restored->hourlyRate == contract.hourlyRate &&
+          restored->commission == contract.commission && restored->notes == contract.notes);
+    CHECK(ledger.contracts().size() == 2 && ledger.find("CTC901") && !ledger.find("CTC901")->active);
+    CHECK(ledger.payments().size() == 1 && ledger.payments()[0].id == "PAY1");
+    CHECK(ledger.totalPaid("CTC900") == 100000 && ledger.outstanding("CTC900") == 300000);
+    CHECK(ledger.totalRevenue() == 100000);
+    CHECK(ledger.addPayment({"PAY2", "CTC900", "03/09/2026", 50000, ""}, error));
+    CHECK(ledger.outstanding("CTC900") == 250000 && ledger.totalRevenue() == 150000);
+
+    // Không còn lớp nào tham chiếu hai hồ sơ này, chỉ còn hợp đồng trực tiếp.
+    tutors.push_back(makeTutor("GS901", "Nữ", {"Toán"}, 3, "150000", slot, {"Hải Châu"}));
+    CHECK(FileManager::saveAll(students, tutors, classes));
+    CHECK(ledger.create({"CTS1", "STUDENT", "SV901", "01/09/2026", 0, 50000, true, ""}, error));
+    CHECK(ledger.create({"CTT1", "TUTOR", "GS901", "01/09/2026", 0, 50000, true, ""}, error));
+    CHECK(!service.removeStudent("SV901", error));
+    CHECK(!service.removeTutor("GS901", error));
+    CHECK(ledger.cancel("CTT1", error));
+    CHECK(ledger.remove("CTT1", error));
+    CHECK(service.removeTutor("GS901", error));
+    CHECK(ledger.reload(error));
+    CHECK(!ledger.restore("CTT1", error));
+    CHECK(service.restoreTutor("GS901", error));
+    CHECK(ledger.reload(error));
+    CHECK(fs::create_directory(dir / "contracts.txt.tmp"));
+    CHECK(!ledger.restore("CTT1", error));
+    CHECK(!ledger.find("CTT1") && ledger.deletedContracts().size() == 1);
+    fs::remove(dir / "contracts.txt.tmp");
+    reopen();
+    CHECK(ledger.restore("CTT1", error));
+    reopen();
+    CHECK(ledger.find("CTT1") && !ledger.find("CTT1")->active);
+    clearLists();
+    FileManager::setDataDirectory("");
+    fs::remove_all(dir);
+}
+
+
+static void testCompletedClassContractMigration() {
+    section("Chuyển lớp hoàn thành sang lớp khóa, mở lại và đối chiếu phiếu thu");
+    namespace fs = filesystem;
+    auto dir = fs::temp_directory_path() / ("tutorflow_completed_class_" + to_string(time(nullptr)));
+    const bool created = fs::create_directory(dir);
+    CHECK(created);
+    if (!created) return;
+    FileManager::setDataDirectory(dir.string());
+    auto student = makeStudent({"Toán"}, "Hải Châu", "T2", "200000");
+    Vector<Student*> students{&student};
+    Vector<Tutor*> tutors{makeTutor("GS900", "Nam", {"Toán"}, 4, "150000", "T2", {"Hải Châu"})};
+    const string oldRows =
+        "LH007|SV900|GS900|10 - Toán|T2|07/09/2026|Hoàn thành|150000|01/09/2026|01/10/2026|10||confirmed\n"
+        "LH008|SV900|GS900|10 - Toán|T2|05/10/2026|Đã khóa|150000|01/10/2026|01/11/2026|10||\n";
+    { ofstream out(dir / "class.txt", ios::binary); out << oldRows; }
+    {
+        ofstream out(dir / "contracts.txt");
+        out << "C|CTC7|CLASS|LH007|01/09/2026|150000|300000|1|Giữ nguyên phí\n"
+            << "P|PAY19|CTC7|08/09/2026|125000|Đợt một\n"
+            << "C|CTC8|CLASS|LH008|01/10/2026|150000|200000|0|Hủy riêng|MANUAL\n";
+    }
+    auto bytes = [&](string name) {
+        ifstream in(dir / name, ios::binary);
+        return string(istreambuf_iterator<char>(in), istreambuf_iterator<char>());
+    };
+    const string oldLedger = bytes("contracts.txt");
+    auto classes = FileManager::loadClasses();
+    ClassService service(students, tutors, classes);
+    service.synchronize();
+    CHECK(classes.empty() && FileManager::lockedClasses().size() == 2);
+    CHECK(service.nextClassId() == "LH009" && !student.getIsMatched() && tutors[0]->getCurrentStudents() == 0);
+    ContractService ledger(students, tutors, classes);
+    string error;
+    auto checkHistory = [&](bool open, bool secondOpen = false) {
+        const auto* first = ledger.forClass("LH007");
+        CHECK(first && first->id == "CTC7" && first->active == open && first->canceledWithClass == !open);
+        CHECK(first && first->commission == 300000 && first->notes == "Giữ nguyên phí");
+        const auto* second = ledger.forClass("LH008");
+        CHECK(second && second->id == "CTC8" && second->active == secondOpen &&
+              second->canceledWithClass == !secondOpen && second->commission == 200000 &&
+              second->notes == "Hủy riêng");
+        CHECK(ledger.outstanding("CTC8") == (secondOpen ? 200000 : 0));
+        CHECK(ledger.contracts().size() == 2 && ledger.payments().size() == 1);
+        CHECK(!ledger.payments().empty() && ledger.payments()[0].id == "PAY19" &&
+              ledger.payments()[0].contractId == "CTC7" && ledger.payments()[0].amount == 125000);
+        CHECK(ledger.totalRevenue() == 125000 && ledger.totalPaid("CTC7") == 125000);
+        CHECK(ledger.outstanding("CTC7") == (open ? 175000 : 0));
+    };
+    CHECK(ledger.reload(error));
+    checkHistory(false);
+    CHECK(bytes("class.txt") == oldRows && bytes("contracts.txt") == oldLedger);
+    CHECK(!ledger.addPayment({"PAY20", "CTC7", "09/09/2026", 50000, ""}, error));
+    CHECK(ledger.ensureClassContracts(error));
+    CHECK(bytes("contracts.txt").find("|0|Giữ nguyên phí|CLASS") != string::npos);
+    CHECK(bytes("contracts.txt").find("|0|Hủy riêng|CLASS") != string::npos);
+    CHECK(FileManager::saveAll(students, tutors, classes));
+    const string saved = bytes("class.txt");
+    CHECK(saved.find("LOCKED|LH007|") != string::npos && saved.find("LOCKED|LH008|") != string::npos);
+    CHECK(saved.find("Hoàn thành") == string::npos && saved.find("Đã khóa") == string::npos);
+
+    // Mở lại đúng lịch đã lưu của lớp và giữ nguyên giờ rảnh hiện tại của học sinh.
+    auto changed = student;
+    changed.setAvailableSchedule("T3");
+    CHECK(service.updateStudent(student, changed, error));
+    CHECK(service.unlockClass("LH007", error));
+    CHECK(student.getAvailableSchedule() == "T3");
+    for (auto* item : classes) delete item;
+    classes = FileManager::loadClasses();
+    service.synchronize();
+    CHECK(classes.size() == 1 && classes[0]->getClassID() == "LH007" &&
+          classes[0]->getStatus() == TutoringClass::OPEN && classes[0]->getSchedule() == "T2" &&
+          classes[0]->getTutorConsent() == "confirmed");
+    CHECK(student.getIsMatched() && tutors[0]->getCurrentStudents() == 1);
+    CHECK(ledger.reload(error) && ledger.ensureClassContracts(error));
+    checkHistory(true);
+
+    // Hai lớp trùng học sinh, gia sư, môn và lịch vẫn có hai hợp đồng độc lập.
+    CHECK(service.unlockClass("LH008", error));
+    CHECK(classes.size() == 2 && student.getEnrolledClasses().size() == 2);
+    CHECK(tutors[0]->getCurrentStudents() == 1 && tutors[0]->getTeachingClasses().size() == 2);
+    CHECK(ledger.reload(error));
+    checkHistory(true, true);
+    CHECK(service.lockClass("LH007", error));
+    CHECK(classes.size() == 1 && classes[0]->getClassID() == "LH008");
+    CHECK(ledger.reload(error) && ledger.ensureClassContracts(error));
+    checkHistory(false, true);
+    for (auto* item : classes) delete item;
+    delete tutors[0];
+    FileManager::setDataDirectory("");
+    fs::remove_all(dir);
+}
+
+static void testUnlockAfterProfileChanges() {
+    section("Mở lại đúng lớp, hợp đồng và phiếu thu khi hai hồ sơ đã thay đổi");
+    namespace fs = filesystem;
+    auto dir = fs::temp_directory_path() / ("tutorflow_unlock_profiles_" + to_string(time(nullptr)));
+    const bool created = fs::create_directory(dir);
+    CHECK(created);
+    if (!created) return;
+    FileManager::setDataDirectory(dir.string());
+    auto student = makeStudent({"Tiếng Anh", "Toán"}, "Hải Châu", "T2,T3", "200000");
+    auto* tutor = makeTutor("GS900", "Nam", {"Anh", "Toán"}, 4, "180000", "T3 18:00-22:00", {"Hải Châu"});
+    Vector<Student*> students{&student};
+    Vector<Tutor*> tutors{tutor};
+    {
+        ofstream out(dir / "class.txt");
+        out << "LOCKED|LH041|SV900|GS900|10 - Tiếng Anh|T2 18:00-19:30|07/09/2026|Đang mở|150000|01/09/2026|01/10/2026|10||\n"
+            << "LOCKED|LH042|SV900|GS900|Toán, Tiếng Anh lớp 10|T3 19:30-21:00|08/09/2026|Đang mở|150000|01/09/2026|01/10/2026|10||\n";
+    }
+    {
+        ofstream out(dir / "contracts.txt");
+        out << "C|CTC41|CLASS|LH041|01/09/2026|150000|300000|0|Phí cũ|CLASS\n"
+            << "P|PAY18|CTC41|08/09/2026|100000|Đợt đầu\n"
+            << "C|CTC42|CLASS|LH042|01/09/2026|150000|200000|0|Hủy riêng|MANUAL\n";
+    }
+    auto classes = FileManager::loadClasses();
+    ClassService service(students, tutors, classes);
+    ContractService ledger(students, tutors, classes);
+    string error;
+    CHECK(classes.empty() && FileManager::lockedClasses().size() == 2 && ledger.reload(error));
+    // Khi lớp bị khóa, học sinh lên khối, bỏ môn Anh và giảm ngân sách.
+    auto changed = student;
+    changed.setGrade("11");
+    changed.setNeedSubjects({"Ngữ văn", "Toán"});
+    changed.setAvailableSchedule("T3 17:00-21:00");
+    changed.setBudgetPerHour("100000");
+    changed.setIsLocked(true);
+    CHECK(service.updateStudent(student, changed, error));
+    auto profile = *tutor;
+    profile.setSubjects({"Anh"});
+    profile.setIsAvailable(false);
+    CHECK(service.updateTutor(*tutor, profile, error));
+    CHECK(student.getIsLocked() && !tutor->getIsAvailable() && !tutor->teachesGrade("11"));
+
+    auto snapshot = [&] {
+        auto bytes = [&](string name) {
+            ifstream in(dir / name, ios::binary);
+            return string(istreambuf_iterator<char>(in), istreambuf_iterator<char>());
+        };
+        return array<string, 4>{bytes("student.txt"), bytes("tutor.txt"), bytes("class.txt"), bytes("contracts.txt")};
+    };
+    const auto before = snapshot();
+    const string studentRow = student.toString();
+    const string tutorRow = tutor->toString();
+    // Lỗi ghi hợp đồng phải giữ nguyên cả lớp, hai hồ sơ và khoản đã thu.
+    { ofstream block(dir / "contracts.txt.stage"); block << "busy"; }
+    CHECK(!service.unlockClass("LH041", error));
+    CHECK(fs::remove(dir / "contracts.txt.stage"));
+    CHECK(classes.empty() && !student.getIsMatched() && student.getEnrolledClasses().empty());
+    CHECK(student.toString() == studentRow && tutor->toString() == tutorRow);
+    CHECK(tutor->getCurrentStudents() == 0 && tutor->getTeachingClasses().empty());
+    CHECK(snapshot() == before);
+    CHECK(ledger.reload(error));
+    const auto* contract = ledger.forClass("LH041");
+    CHECK(contract && !contract->active && contract->canceledWithClass);
+    CHECK(ledger.totalPaid("CTC41") == 100000 && ledger.outstanding("CTC41") == 0);
+
+    CHECK(service.unlockClass("LH041", error));
+    CHECK(!tutor->getIsAvailable() && tutor->getCurrentStudents() == 1 && !tutor->teachesGrade("11"));
+    CHECK(tutor->getAvailability() == "T3 18:00-22:00" && tutor->getRatePerHour() == "180000");
+    CHECK(student.toString() == studentRow && student.getEnrolledClasses().size() == 1);
+    auto savedTutors = FileManager::loadTutors();
+    CHECK(savedTutors.size() == 1 && savedTutors[0]->toString() == tutor->toString());
+    for (auto* item : savedTutors) delete item;
+    for (auto* item : classes) delete item;
+    classes = FileManager::loadClasses();
+    service.synchronize();
+    CHECK(classes.size() == 1 && classes[0]->getClassID() == "LH041" &&
+          classes[0]->getGrade() == "11" && classes[0]->getSubject() == "11 - Tiếng Anh" &&
+          classes[0]->getSchedule() == "T2 18:00-19:30" && classes[0]->getRatePerHour() == "150000");
+    CHECK(service.countInvalidClasses() == 0 && service.hasAssignedSubject("SV900", "Anh"));
+    CHECK(ledger.reload(error));
+    const auto* restored = ledger.forClass("LH041");
+    CHECK(restored && restored->id == "CTC41" && restored->active && !restored->canceledWithClass &&
+          restored->hourlyRate == 150000 && restored->commission == 300000 && restored->notes == "Phí cũ");
+    CHECK(ledger.payments().size() == 1 && ledger.payments()[0].id == "PAY18" &&
+          ledger.payments()[0].contractId == "CTC41" && ledger.outstanding("CTC41") == 200000);
+
+    // Chỉnh thông tin liên lạc và khóa hồ sơ độc lập với hợp đồng của lớp cũ.
+    auto contact = student;
+    contact.setFullName("Trần Hà An");
+    contact.setPhone("0905123456");
+    CHECK(service.updateStudent(student, contact, error));
+    CHECK(student.getFullName() == contact.getFullName() && student.getPhone() == contact.getPhone());
+    auto teacherContact = *tutor;
+    teacherContact.setFullName("Nguyễn Minh Quân");
+    teacherContact.setPhone("0905654321");
+    CHECK(service.updateTutor(*tutor, teacherContact, error));
+    CHECK(tutor->getFullName() == teacherContact.getFullName() && tutor->getPhone() == teacherContact.getPhone());
+    for (bool locked : {false, true, false}) {
+        contact.setIsLocked(locked);
+        teacherContact.setIsAvailable(!locked);
+        CHECK(service.updateStudent(student, contact, error) && student.getIsLocked() == locked);
+        CHECK(service.updateTutor(*tutor, teacherContact, error) && tutor->getIsAvailable() == !locked);
+        CHECK(ledger.reload(error) && ledger.find("CTC41") && ledger.find("CTC41")->active);
+        CHECK(service.isAssignedTo("SV900", "GS900") && !student.getIsMatched());
+        CHECK(!SubjectUtils::contains(student.getNeedSubjects(), "Anh"));
+    }
+
+    // Mỗi lượt khóa và mở đều dùng lại hợp đồng và phiếu thu ban đầu.
+    for (int round = 0; round < 2; ++round) {
+        CHECK(service.lockClass("LH041", error) && ledger.reload(error));
+        CHECK(ledger.find("CTC41") && !ledger.find("CTC41")->active && ledger.outstanding("CTC41") == 0);
+        CHECK(ledger.totalPaid("CTC41") == 100000 && classes.empty());
+        CHECK(service.unlockClass("LH041", error) && ledger.reload(error));
+        const auto* reopened = ledger.forClass("LH041");
+        CHECK(reopened && reopened->active && reopened->id == "CTC41" &&
+              reopened->commission == 300000 && reopened->hourlyRate == 150000);
+        CHECK(ledger.payments().size() == 1 && ledger.payments()[0].id == "PAY18" &&
+              ledger.payments()[0].contractId == "CTC41" && ledger.outstanding("CTC41") == 200000);
+        CHECK(ledger.contracts().size() == 2 && classes.size() == 1 && FileManager::lockedClasses().size() == 1);
+    }
+
+    // Giữ kiểu tên có hậu tố, thứ tự môn và lịch cũ trong lớp nhiều môn.
+    CHECK(service.lockClass("LH041", error));
+    const auto locked = snapshot();
+    { ofstream block(dir / "contracts.txt.stage"); block << "busy"; }
+    CHECK(!service.unlockClass("LH042", error));
+    CHECK(fs::remove(dir / "contracts.txt.stage"));
+    CHECK(classes.empty() && snapshot() == locked && ledger.reload(error));
+    CHECK(ledger.find("CTC42") && !ledger.find("CTC42")->active && ledger.outstanding("CTC42") == 0);
+    CHECK(service.unlockClass("LH042", error));
+    CHECK(classes.size() == 1 && classes[0]->getGrade() == "11" &&
+          classes[0]->getSubject() == "Toán, Tiếng Anh lớp 11" && classes[0]->getSchedule() == "T3 19:30-21:00");
+    CHECK(student.getGrade() == "11" && student.getAvailableSchedule() == "T3 17:00-21:00");
+    CHECK(!student.getIsMatched() && service.countInvalidClasses() == 0);
+    CHECK(!SubjectUtils::contains(tutor->getSubjects(), "Toán") && student.getBudgetPerHour() == "100000");
+    CHECK(ledger.reload(error) && ledger.contracts().size() == 2 && ledger.totalRevenue() == 100000);
+    const auto* other = ledger.forClass("LH042");
+    CHECK(other && other->id == "CTC42" && other->active && !other->canceledWithClass &&
+          other->notes == "Hủy riêng" && other->hourlyRate == 150000 && other->commission == 200000);
+    CHECK(!ledger.cancel("CTC42", error));
+    CHECK(ledger.outstanding("CTC42") == 200000 && ledger.totalRevenue() == 100000);
+    // Hồ sơ đã khác với lớp cũ ở một số điểm. Vẫn ngăn thay đổi làm mất thêm môn hoặc lịch.
+    auto loseMath = student;
+    loseMath.setNeedSubjects({"Ngữ văn"});
+    CHECK(!service.updateStudent(student, loseMath, error));
+    auto loseEnglish = *tutor;
+    loseEnglish.setSubjects({"Ngữ văn"});
+    CHECK(!service.updateTutor(*tutor, loseEnglish, error));
+    auto loseStudentSlot = student;
+    loseStudentSlot.setAvailableSchedule("T4 17:00-21:00");
+    CHECK(!service.updateStudent(student, loseStudentSlot, error));
+    auto loseTutorSlot = *tutor;
+    loseTutorSlot.setAvailability("T4 18:00-22:00");
+    CHECK(!service.updateTutor(*tutor, loseTutorSlot, error));
+    CHECK(SubjectUtils::contains(student.getNeedSubjects(), "Toán") && SubjectUtils::contains(tutor->getSubjects(), "Anh"));
+    CHECK(student.getAvailableSchedule() == "T3 17:00-21:00" && tutor->getAvailability() == "T3 18:00-22:00");
+    CHECK(service.lockClass("LH042", error) && ledger.reload(error) && ledger.find("CTC42") && !ledger.find("CTC42")->active);
+    CHECK(service.unlockClass("LH042", error) && ledger.reload(error) && ledger.find("CTC42") && ledger.find("CTC42")->active);
+    for (auto* item : classes) delete item;
+    delete tutor;
+    FileManager::setDataDirectory("");
+    fs::remove_all(dir);
+}
+
+static void testTutorGradeCatchupAndAvailability() {
+    section("Đối chiếu sĩ số, thay đổi khối dạy và mở lại lớp thiếu lịch");
+    namespace fs = filesystem;
+    const auto dir = fs::temp_directory_path() / ("tutorflow_grade_catchup_" + to_string(time(nullptr)));
+    const bool created = fs::create_directory(dir);
+    CHECK(created);
+    if (!created) return;
+    FileManager::setDataDirectory(dir.string());
+    const string hours = "T2 18:00-20:00";
+    CHECK(!ScheduleUtils::isSubset("T2", hours));
+    CHECK(ScheduleUtils::isSubset("T2 19:00-20:00", "T2 15:00-16:00,T2 19:00-21:00"));
+    CHECK(!ScheduleUtils::isSubset("T2 15:30-19:30", "T2 15:00-16:00,T2 19:00-21:00"));
+
+    auto student = makeStudent({"Tiếng Anh"}, "Hải Châu", hours, "200000");
+    student.setGradeYear(2025);
+    auto other = student;
+    other.setPersonID("SV901");
+    Vector<Student*> students{&student, &other};
+    auto* tutor = makeTutor("GS900", "Nam", {"Anh"}, 4, "150000", hours, {"Hải Châu"});
+    Vector<Tutor*> tutors{tutor};
+    Vector<TutoringClass*> classes;
+    ClassService service(students, tutors, classes);
+    string error;
+
+    // Sĩ số ghi trong hồ sơ có thể cũ theo cả hai chiều.
+    tutor->setCurrentStudents(MatchingService::kMaxStudentsPerTutor);
+    CHECK(service.canReceiveStudents(*tutor));
+    auto matches = MatchingService::analyzeForSubjects(student, tutors, {"Anh"}, &service);
+    CHECK(matches.eligibleCandidates.size() == 1 && matches.eligibleCandidates[0].adjustment == 0);
+    CHECK(service.create(makeClass("LH041", "SV900", "GS900", TutoringClass::OPEN,
+                                   "10 - Tiếng Anh", "T2 18:00-19:00"), error));
+    tutor->setCurrentStudents(0);
+    matches = MatchingService::analyzeForSubjects(other, tutors, {"Anh"}, &service);
+    CHECK(matches.eligibleCandidates.size() == 1 && matches.eligibleCandidates[0].adjustment == -1);
+    service.synchronize();
+    ContractService ledger(students, tutors, classes);
+    CHECK(service.advanceSchoolYear(2026, error));
+    CHECK(classes.size() == 1 && classes[0]->hasPreviousGrade() && classes[0]->getGrade() == "10");
+    CHECK(student.getGrade() == "11" && student.getIsMatched());
+    auto invalid = student;
+    invalid.registerSubject("Tiếng Việt");
+    CHECK(!service.updateStudent(student, invalid, error));
+    auto revised = *tutor;
+    revised.setTeachingGrades({"11"});
+    { ofstream block(dir / "class.txt.stage"); block << "busy"; }
+    CHECK(!service.updateTutor(*tutor, revised, error));
+    CHECK(fs::remove(dir / "class.txt.stage"));
+    CHECK(tutor->teachesGrade("10") && !tutor->teachesGrade("11"));
+    CHECK(classes.size() == 1 && classes[0]->hasPreviousGrade() && classes[0]->getSubject() == "10 - Tiếng Anh");
+    CHECK(service.updateTutor(*tutor, revised, error));
+    CHECK(classes.size() == 1 && !classes[0]->hasPreviousGrade() && classes[0]->getGrade() == "11" &&
+          classes[0]->getSubject() == "11 - Tiếng Anh" && classes[0]->getSchedule() == "T2 18:00-19:00");
+    CHECK(service.countInvalidClasses() == 0 && student.getIsMatched());
+    CHECK(ledger.reload(error) && ledger.contracts().size() == 1 &&
+          ledger.find("CTC41") && ledger.find("CTC41")->active);
+    auto saved = FileManager::loadClasses();
+    CHECK(saved.size() == 1 && saved[0]->getGrade() == "11" && !saved[0]->hasPreviousGrade());
+    for (auto* item : saved) delete item;
+
+    CHECK(service.lockClass("LH041", error));
+    auto locked = FileManager::lockedClasses();
+    CHECK(locked.size() == 1);
+    if (locked.size() == 1) {
+        locked[0].setSchedule("");
+        { ofstream out(dir / "class.txt"); out << "LOCKED|" << locked[0].toString() << '\n'; }
+        CHECK(ledger.reload(error) && ledger.find("CTC41") && !ledger.find("CTC41")->active);
+        CHECK(service.unlockClass("LH041", error));
+        CHECK(classes.size() == 1 && classes[0]->getSchedule().empty());
+        CHECK(ledger.reload(error) && ledger.find("CTC41") && ledger.find("CTC41")->active);
+    }
+    for (auto* item : classes) delete item;
+    delete tutor;
+    FileManager::setDataDirectory("");
+    fs::remove_all(dir);
+}
+
+static void testOpenClassWithLegacyCancellation() {
+    section("Lớp đang mở phải khôi phục hợp đồng đã hủy riêng, giữ mã, phí và phiếu thu");
+    namespace fs = filesystem;
+    const auto dir = fs::temp_directory_path() / ("tutorflow_open_legacy_" + to_string(time(nullptr)));
+    const bool created = fs::create_directory(dir);
+    CHECK(created);
+    if (!created) return;
+    FileManager::setDataDirectory(dir.string());
+    auto student = makeStudent({"Toán"}, "Hải Châu", "T2", "200000");
+    auto other = makeStudent({"Toán"}, "Hải Châu", "T3", "200000");
+    other.setPersonID("SV901");
+    auto* tutor = makeTutor("GS900", "Nam", {"Toán"}, 4, "140000", "T2,T3", {"Hải Châu"});
+    Vector<Student*> students{&student, &other};
+    Vector<Tutor*> tutors{tutor};
+    Vector<TutoringClass*> classes;
+    {
+        ofstream out(dir / "class.txt");
+        out << "LH001|SV900|GS900|10 - Toán|T2|07/09/2026|Đang mở|140000|01/09/2026|01/09/2026|10||\n"
+            << "LH091|SV901|GS900|10 - Toán|T3|08/09/2026|Đang mở|140000|01/09/2026|01/09/2026|10||\n";
+    }
+    classes = FileManager::loadClasses();
+    const string legacy =
+        "C|CTC1|CLASS|LH001|01/09/2026|140000|400000|0|Hủy phí lớp học thử|MANUAL\n"
+        "C|CTC91|CLASS|LH091|01/09/2026|140000|300000|0||MANUAL\n"
+        "P|PAY25|CTC91|08/09/2026|300000|Chuyển khoản\n";
+    { ofstream out(dir / "contracts.txt", ios::binary); out << legacy; }
+    auto contents = [&] {
+        ifstream in(dir / "contracts.txt", ios::binary);
+        return string(istreambuf_iterator<char>(in), istreambuf_iterator<char>());
+    };
+    string error;
+    ClassService service(students, tutors, classes);
+    service.synchronize();
+    ContractService ledger(students, tutors, classes);
+    auto checkOpen = [&] {
+        const auto* first = ledger.forClass("LH001");
+        const auto* paid = ledger.forClass("LH091");
+        CHECK(first && first->active && !first->canceledWithClass && first->id == "CTC1" &&
+              first->notes == "Hủy phí lớp học thử" && first->commission == 400000);
+        CHECK(paid && paid->active && !paid->canceledWithClass && paid->id == "CTC91" &&
+              paid->hourlyRate == 140000 && paid->commission == 300000);
+        CHECK(ledger.contracts().size() == 2 && ledger.payments().size() == 1 &&
+              ledger.payments()[0].id == "PAY25" && ledger.payments()[0].contractId == "CTC91");
+        CHECK(ledger.totalRevenue() == 300000 && ledger.outstanding("CTC1") == 400000 &&
+              ledger.outstanding("CTC91") == 0 && ledger.totalPaid("CTC91") == 300000);
+    };
+    CHECK(ledger.reload(error) && contents() == legacy);
+    checkOpen();
+    // Ép lỗi ghi lúc đồng bộ. Không thay tệp gốc và vẫn có thể thử lại.
+    CHECK(fs::create_directory(dir / "contracts.txt.tmp"));
+    CHECK(!ledger.ensureClassContracts(error) && contents() == legacy);
+    CHECK(fs::remove(dir / "contracts.txt.tmp"));
+    CHECK(ledger.ensureClassContracts(error));
+    const string saved = contents();
+    CHECK(saved.find("|MANUAL") == string::npos);
+    CHECK(saved.find("C|CTC1|CLASS|LH001|01/09/2026|140000|400000|1|Hủy phí lớp học thử") != string::npos);
+    CHECK(saved.find("C|CTC91|CLASS|LH091|01/09/2026|140000|300000|1|") != string::npos);
+    CHECK(ledger.reload(error) && ledger.ensureClassContracts(error) && saved == contents());
+    checkOpen();
+    CHECK(service.lockClass("LH001", error) && ledger.reload(error));
+    CHECK(ledger.find("CTC1") && !ledger.find("CTC1")->active && ledger.outstanding("CTC1") == 0);
+    CHECK(ledger.find("CTC91") && ledger.find("CTC91")->active && ledger.totalRevenue() == 300000);
+    CHECK(service.unlockClass("LH001", error) && ledger.reload(error));
+    checkOpen();
+    for (auto* lesson : classes) delete lesson;
+    delete tutor;
+    FileManager::setDataDirectory("");
+    fs::remove_all(dir);
+}
+
+static void testContractReloadConsistency() {
+    section("Sổ hợp đồng UTF-8, đối chiếu học phí lớp mở và lớp khóa trước khi thu");
+    namespace fs = filesystem;
+    const auto dir = fs::temp_directory_path() / ("tutorflow_ledger_rate_" + to_string(time(nullptr)));
+    const bool created = fs::create_directory(dir);
+    CHECK(created);
+    if (!created) return;
+    FileManager::setDataDirectory(dir.string());
+    auto student = makeStudent({"Toán"}, "Hải Châu", "T2", "200000");
+    auto* tutor = makeTutor("GS900", "Nam", {"Toán"}, 4, "180000", "T2", {"Hải Châu"});
+    auto lesson = makeClass("LH001", student.getPersonID(), "GS900", TutoringClass::OPEN,
+                            "10 - Toán", "T2", "150000");
+    Vector<Student*> students{&student};
+    Vector<Tutor*> tutors{tutor};
+    Vector<TutoringClass*> classes{&lesson};
+    const string original = "\xEF\xBB\xBF" "C|CTC1|CLASS|LH001|01/09/2026|150000|300000|1|\r\n"
+                            "P|PAY1|CTC1|02/09/2026|100000|Đợt đầu\r\n";
+    { ofstream out(dir / "contracts.txt", ios::binary); out << original; }
+    auto content = [&] {
+        ifstream in(dir / "contracts.txt", ios::binary);
+        return string(istreambuf_iterator<char>(in), istreambuf_iterator<char>());
+    };
+    string error;
+    ContractService ledger(students, tutors, classes);
+    CHECK(ledger.reload(error) && ledger.ensureClassContracts(error));
+    CHECK(ledger.totalPaid("CTC1") == 100000 && ledger.outstanding("CTC1") == 200000);
+    CHECK(content() == original && !ContractService::hasSavedReference("CLASS", "LH002"));
+    PaymentRecord second{"PAY2", "CTC1", "03/09/2026", 50000, ""};
+    // Giữ nguyên chứng từ cũ nếu lớp bị thay đổi hoặc hồ sơ biến mất.
+    students.clear();
+    CHECK(!ledger.addPayment(second, error));
+    students.push_back(&student);
+    CHECK(content() == original && ledger.payments().size() == 1);
+    lesson.setRatePerHour("160000");
+    CHECK(!ledger.reload(error) && !ledger.ensureClassContracts(error));
+    CHECK(!ledger.addPayment(second, error) && ledger.totalRevenue() == 100000);
+    CHECK(content() == original);
+    classes.clear();
+    auto saveLocked = [&] {
+        ofstream out(dir / "class.txt", ios::binary);
+        out << "LOCKED|" << lesson.toString() << '\n';
+    };
+    saveLocked();
+    CHECK(!ledger.reload(error) && !ledger.addPayment(second, error));
+    CHECK(content() == original && ledger.payments().size() == 1);
+    lesson.setRatePerHour("150000");
+    saveLocked();
+    CHECK(ledger.reload(error) && ledger.ensureClassContracts(error));
+    CHECK(ledger.reload(error) && ledger.find("CTC1") && ledger.find("CTC1")->canceledWithClass);
+    CHECK(ledger.totalPaid("CTC1") == 100000 && ledger.outstanding("CTC1") == 0);
+    CHECK(!ledger.addPayment(second, error) && ledger.payments().size() == 1);
+    delete tutor;
+    FileManager::setDataDirectory("");
+    fs::remove_all(dir);
+}
+
+static void testReferencedIdsStayReserved() {
+    section("Không cấp lại mã hồ sơ còn gắn với lớp hoặc hợp đồng cũ");
+    namespace fs = filesystem;
+    auto dir = fs::temp_directory_path() / ("tutorflow_reserved_ids_" + to_string(time(nullptr)));
+    const bool created = fs::create_directory(dir);
+    CHECK(created);
+    if (!created) return;
+    FileManager::setDataDirectory(dir.string());
+    Vector<Student*> students;
+    Vector<Tutor*> tutors;
+    auto open = makeClass("LH003", "SV006", "GS007", TutoringClass::OPEN, "10 - Toán", "T2");
+    Vector<TutoringClass*> classes{&open};
+    ClassService service(students, tutors, classes);
+    CHECK(service.nextStudentId() == "SV007" && service.nextTutorId() == "GS008");
+    {
+        ofstream out(dir / "class.txt");
+        out << "LOCKED|" << makeClass("LH004", "SV008", "GS009", TutoringClass::OPEN, "10 - Toán", "T3").toString() << "\n";
+    }
+    CHECK(service.nextStudentId() == "SV009" && service.nextTutorId() == "GS010");
+    {
+        ofstream out(dir / "contracts.txt");
+        out << "C|CTS1|STUDENT|SV085|07/09/2026|0|50000|0|Học sinh\n"
+            << "C|CTT1|TUTOR|GS020|07/09/2026|0|50000|0|Gia sư\n"
+            << "C|CTC15|CLASS|LH015|07/09/2026|150000|50000|0|Lớp học\n";
+    }
+    CHECK(service.nextStudentId() == "SV086" && service.nextTutorId() == "GS021");
+    CHECK(service.nextClassId() == "LH016");
+    FileManager::setDataDirectory("");
+    fs::remove_all(dir);
+}
+
+static void testSchoolYearPromotion() {
+    section("Lên khối theo năm học, giữ thỏa thuận cũ và cập nhật lớp khi mở khóa");
+    CHECK(GradeUtils::schoolYear(2026, 8) == 2025);
+    CHECK(GradeUtils::schoolYear(2026, 9) == 2026);
+    CHECK(GradeUtils::schoolYear(2027, 1) == 2026);
+    const int today = Validator::localToday();
+    const int year = GradeUtils::schoolYear(today / 10000, today / 100 % 100);
+    namespace fs = filesystem;
+    auto dir = fs::temp_directory_path() / ("tutorflow_school_year_" + to_string(time(nullptr)));
+    const bool created = fs::create_directory(dir);
+    CHECK(created);
+    if (!created) return;
+    FileManager::setDataDirectory(dir.string());
+
+    Vector<Student*> students;
+    Vector<Tutor*> tutors;
+    Vector<TutoringClass*> classes;
+    ClassService service(students, tutors, classes);
+    string error;
+    auto addStudent = [&](string id, string grade, Vector<string> subjects) {
+        auto* student = new Student(makeStudent(subjects, "Hải Châu", "T2,T3,T4,T5", "200000"));
+        student->setPersonID(id);
+        student->setGrade(grade);
+        students.push_back(student);
+    };
+    addStudent("SV900", "5", {"Toán", "Anh", "Tiếng Việt", "Tin học"});
+    addStudent("SV901", "3", {"Toán"});
+    students[1]->setIsLocked(true);
+    addStudent("SV902", "11", {"Toán"});
+    students[2]->setGradeYear(year - 3);
+    auto addLesson = [&](string number, string subject, string day, Vector<string> grades) {
+        const string slot = day + " 18:00-19:30";
+        auto* tutor = makeTutor("GS" + number, "Nam", {subject}, 4, "150000", slot, {"Hải Châu"});
+        tutor->setTeachingGrades(grades);
+        tutors.push_back(tutor);
+        CHECK(service.create(makeClass("LH" + number, "SV900", tutor->getPersonID(),
+                                       TutoringClass::OPEN, "5 - " + subject, slot), error));
+    };
+    addLesson("001", "Toán", "T2", {"5", "7", "8", "9"});
+    addLesson("002", "Anh", "T3", {"5"});
+    addLesson("003", "Tiếng Việt", "T4", {"5", "7"});
+    addLesson("004", "Tin học", "T5", {"5", "7", "8", "9"});
+    CHECK(service.lockClass("LH004", error));
+
+    auto clearLists = [&] {
+        for (auto* item : classes) delete item;
+        for (auto* item : tutors) delete item;
+        for (auto* item : students) delete item;
+        classes.clear();
+        tutors.clear();
+        students.clear();
+    };
+    auto reopen = [&] {
+        clearLists();
+        FileManager::setDataDirectory(dir.string());
+        students = FileManager::loadStudents();
+        tutors = FileManager::loadTutors();
+        classes = FileManager::loadClasses();
+        service.synchronize();
+        CHECK(FileManager::storageError().empty() && FileManager::skippedLineCount() == 0);
+        CHECK(students.size() == 3 && tutors.size() == 4 && classes.size() == 3);
+        CHECK(service.countInvalidClasses() == 0);
+    };
+    // Hồ sơ cũ chỉ ghi mốc ở lần đầu, không suy khối từ ngày sinh.
+    reopen();
+    CHECK(students.size() == 3 && students[0]->getGradeYear() == 0 && students[1]->getGradeYear() == 0);
+    CHECK(service.advanceSchoolYear(year - 3, error));
+    reopen();
+    CHECK(students.size() == 3 && students[0]->getGrade() == "5" && students[0]->getGradeYear() == year - 3 &&
+          students[1]->getGrade() == "3" && students[1]->getGradeYear() == year - 3);
+
+    { ofstream block(dir / "class.txt.stage"); block << "busy"; }
+    CHECK(!service.advanceSchoolYear(year - 1, error));
+    CHECK(fs::remove(dir / "class.txt.stage"));
+    CHECK(students.size() == 3 && students[0]->getGrade() == "5" && students[1]->getGradeYear() == year - 3);
+    CHECK(classes.size() == 3 && classes[0]->getSubject() == "5 - Toán" && !classes[1]->hasPreviousGrade());
+    reopen();
+    CHECK(students.size() == 3 && students[1]->getGrade() == "3" && students[2]->getGrade() == "11");
+    CHECK(service.advanceSchoolYear(year - 1, error));
+    reopen();
+    CHECK(students.size() == 3 && students[1]->getGrade() == "5" && students[1]->getGradeYear() == year - 1);
+    CHECK(classes.size() == 3 && classes[0]->getGrade() == "7" && classes[1]->hasPreviousGrade());
+    CHECK(service.advanceSchoolYear(year - 1, error));
+    CHECK(service.advanceSchoolYear(year - 2, error));
+    CHECK(students.size() == 3 && students[0]->getGrade() == "7" && students[1]->getIsLocked() &&
+          students[1]->getGrade() == "5" && students[1]->getGradeYear() == year - 1 &&
+          students[2]->getGrade() == "12" && students[2]->getGradeYear() == year - 1);
+    // Gia sư Anh chỉ dạy khối 5, còn môn Tiếng Việt không phù hợp với khối 7.
+    CHECK(classes.size() == 3 && classes[0]->getGrade() == "7" && classes[0]->getSubject() == "7 - Toán" &&
+          !classes[0]->hasPreviousGrade());
+    CHECK(classes.size() == 3 && classes[1]->getGrade() == "5" && classes[1]->getSubject() == "5 - Anh" &&
+          classes[1]->hasPreviousGrade());
+    CHECK(classes.size() == 3 && classes[2]->getGrade() == "5" && classes[2]->getSubject() == "5 - Tiếng Việt" &&
+          classes[2]->hasPreviousGrade());
+    auto locked = FileManager::lockedClasses();
+    CHECK(locked.size() == 1 && locked[0].getGrade() == "5" && locked[0].getSubject() == "5 - Tin học");
+    CHECK(service.unlockClass("LH004", error));
+    CHECK(classes.size() == 4 && classes[3]->getGrade() == "7" && classes[3]->getSubject() == "7 - Tin học" &&
+          !classes[3]->hasPreviousGrade() && service.countInvalidClasses() == 0);
+
+    // Sửa khối trong năm hiện tại phải đặt lại mốc trước lần tự động lên khối kế tiếp.
+    if (students.size() == 3) {
+        auto corrected = *students[1];
+        corrected.setGrade("4");
+        CHECK(service.updateStudent(*students[1], corrected, error));
+        CHECK(students[1]->getGradeYear() == year);
+        CHECK(service.advanceSchoolYear(year, error) && students[1]->getGrade() == "4");
+        CHECK(service.advanceSchoolYear(year + 1, error) && students[1]->getGrade() == "5");
+        CHECK(students[2]->getGrade() == "12" && service.countInvalidClasses() == 0);
+    }
+
+    // Khi mở lại lớp, giữ khối mới của học sinh và danh sách khối dạy của gia sư.
+    CHECK(service.lockClass("LH002", error));
+    reopen();
+    CHECK(service.unlockClass("LH002", error));
+    CHECK(tutors.size() == 4 && tutors[1]->teachesGrade("5") && !tutors[1]->teachesGrade("9"));
+    CHECK(classes.size() == 4 && !classes[3]->hasPreviousGrade() && classes[3]->getGrade() == "9" &&
+          classes[3]->getSubject() == "9 - Anh");
+    CHECK(service.countInvalidClasses() == 0);
+    clearLists();
+    FileManager::setDataDirectory("");
+    fs::remove_all(dir);
+}
+
+static void testEnsureClassContracts() {
+    section("Đồng bộ hợp đồng và mở khóa lớp từ dữ liệu cũ");
+    namespace fs = filesystem;
+    auto dir = fs::temp_directory_path() / ("tutorflow_legacy_contracts_" + to_string(time(nullptr)));
+    bool created = fs::create_directory(dir);
+    CHECK(created);
+    if (!created) return;
+    FileManager::setDataDirectory(dir.string());
+
+    Vector<Student*> students;
+    Vector<Tutor*> tutors;
+    // Các lớp cũ vẫn giữ học phí lúc ghép, dù giá hiện tại của gia sư đã đổi.
+    {
+        ofstream out(dir / "class.txt");
+        for (int i = 1; i <= 6; ++i) {
+            const auto suffix = to_string(900 + i);
+            auto* student = new Student(makeStudent({"Toán"}, "Hải Châu", "T2", "200000"));
+            student->setPersonID("SV" + suffix);
+            students.push_back(student);
+            tutors.push_back(makeTutor("GS" + suffix, "Nam", {"Toán"}, 4, "180000", "T2", {"Hải Châu"}));
+            auto lesson = makeClass("LH00" + to_string(i), "SV" + suffix, "GS" + suffix,
+                                    TutoringClass::OPEN, "10 - Toán", "T2", "150000");
+            lesson.setGrade("10");
+            lesson.setStartDate("08/09/2026");
+            if (i >= 5) out << "DELETED|";
+            out << lesson.toString() << '\n';
+        }
+    }
+    {
+        ofstream out(dir / "contracts.txt");
+        out << "C|CTC4|CLASS|LH001|03/09/2026|150000|200000|1|Đã thu một phần\n"
+            << "P|PAY7|CTC4|04/09/2026|50000|Chuyển khoản\n"
+            << "C|CTC5|CLASS|LH002|04/09/2026|150000|250000|0|Hủy thủ công\n"
+            << "DELETED|C|CTC8|CLASS|LH003|05/09/2026|150000|300000|1|Lớp cũ\n"
+            << "DELETED|C|CTC9|CLASS|LH005|06/09/2026|150000|350000|0|Đã xóa cùng lớp\n";
+    }
+    auto classes = FileManager::loadClasses();
+    CHECK(classes.size() == 4 && FileManager::lockedClasses().size() == 2);
+    ClassService service(students, tutors, classes);
+    service.synchronize();
+    CHECK(FileManager::saveAll(students, tutors, classes));
+    ContractService ledger(students, tutors, classes);
+    string error;
+    CHECK(ledger.reload(error));
+    CHECK(ledger.contracts().size() == 2 && ledger.deletedContracts().size() == 2);
+    CHECK(ledger.find("CTC4") && ledger.find("CTC4")->referenceId == "LH001");
+    CHECK(ledger.totalPaid("CTC4") == 50000);
+    CHECK(!ledger.create({"", "CLASS", "LH003", "01/09/2026", 150000, 0, true, ""}, error));
+    auto contents = [&] {
+        ifstream in(dir / "contracts.txt", ios::binary);
+        return string(istreambuf_iterator<char>(in), istreambuf_iterator<char>());
+    };
+
+    // Phải hoàn tác cả việc đổi mã, lấy lại hợp đồng LH003 và bổ sung hợp đồng LH004.
+    const string original = contents();
+    CHECK(fs::create_directory(dir / "contracts.txt.tmp"));
+    CHECK(!ledger.ensureClassContracts(error));
+    CHECK(ledger.contracts().size() == 2 && ledger.deletedContracts().size() == 2);
+    CHECK(ledger.find("CTC4") && ledger.find("CTC4")->referenceId == "LH001");
+    CHECK(ledger.totalPaid("CTC4") == 50000 && !ledger.find("CTC1") && !ledger.find("CTC3"));
+    CHECK(ledger.forClass("LH005", true) && ledger.forClass("LH005", true)->id == "CTC9");
+    CHECK(contents() == original);
+    fs::remove(dir / "contracts.txt.tmp");
+    CHECK(ledger.reload(error));
+    CHECK(ledger.ensureClassContracts(error));
+    CHECK(ledger.contracts().size() == 6 && ledger.deletedContracts().empty());
+    CHECK(ledger.totalPaid("CTC1") == 50000 && ledger.totalPaid("CTC4") == 0);
+    CHECK(ledger.reload(error));
+    const string synced = contents();
+    CHECK(fs::create_directory(dir / "contracts.txt.tmp"));
+    CHECK(ledger.ensureClassContracts(error));
+    CHECK(contents() == synced && ledger.contracts().size() == 6);
+    fs::remove(dir / "contracts.txt.tmp");
+    const auto* paid = ledger.find("CTC1");
+    CHECK(paid && paid->active && paid->referenceId == "LH001" && paid->issuedDate == "03/09/2026" &&
+          paid->commission == 200000 && paid->notes == "Đã thu một phần");
+    CHECK(ledger.payments().size() == 1 && ledger.payments()[0].id == "PAY7" &&
+          ledger.payments()[0].contractId == "CTC1" && ledger.payments()[0].notes == "Chuyển khoản");
+    CHECK(ledger.totalRevenue() == 50000 && ledger.outstanding("CTC1") == 150000);
+    const auto* second = ledger.find("CTC2");
+    CHECK(second && second->active && !second->canceledWithClass && second->referenceId == "LH002" &&
+          second->commission == 250000 && second->notes == "Hủy thủ công");
+    CHECK(ledger.outstanding("CTC2") == 250000);
+    CHECK(!ledger.remove("CTC2", error));
+    const auto* recovered = ledger.find("CTC3");
+    CHECK(recovered && recovered->active && recovered->referenceId == "LH003" &&
+          recovered->issuedDate == "05/09/2026" && recovered->commission == 300000 &&
+          recovered->notes == "Lớp cũ");
+    const auto* generated = ledger.find("CTC4");
+    CHECK(generated && generated->active && generated->type == "CLASS" &&
+          generated->referenceId == "LH004" && generated->issuedDate == "01/09/2026" &&
+          generated->hourlyRate == 150000 && generated->commission == 0);
+    const auto* locked = ledger.forClass("LH005");
+    CHECK(locked && !locked->active && locked->canceledWithClass && locked->id == "CTC5" &&
+          locked->commission == 350000 && ledger.outstanding(locked->id) == 0);
+    const auto* missing = ledger.forClass("LH006");
+    CHECK(missing && !missing->active && missing->canceledWithClass && missing->id == "CTC6" &&
+          missing->commission == 0 && ledger.outstanding(missing->id) == 0);
+
+    // Mở lại lớp phải cập nhật lịch dạy và số học sinh của đúng gia sư.
+    CHECK(tutors[4]->getCurrentStudents() == 0 && tutors[5]->getCurrentStudents() == 0);
+    CHECK(service.unlockClass("LH005", error));
+    CHECK(ledger.reload(error));
+    const auto* restored = ledger.find("CTC5");
+    CHECK(restored && restored->active && restored->referenceId == "LH005" &&
+          restored->issuedDate == "06/09/2026" && restored->hourlyRate == 150000 &&
+          restored->commission == 350000 && restored->notes == "Đã xóa cùng lớp");
+    CHECK(ledger.deletedContracts().empty());
+    CHECK(service.unlockClass("LH006", error));
+    CHECK(ledger.reload(error));
+    const auto* added = ledger.find("CTC6");
+    CHECK(added && added->active && added->referenceId == "LH006" &&
+          added->issuedDate == "01/09/2026" && added->hourlyRate == 150000 && added->commission == 0);
+    CHECK(classes.size() == 6 && ledger.contracts().size() == 6 && ledger.totalRevenue() == 50000);
+    CHECK(service.isAssignedTo("SV905", "GS905") && service.isAssignedTo("SV906", "GS906"));
+    CHECK(tutors[4]->getCurrentStudents() == 1 && tutors[5]->getCurrentStudents() == 1);
+    CHECK(service.countInvalidClasses() == 0 && ledger.outstanding("CTC5") == 350000);
+    CHECK(FileManager::lockedClasses().empty() && ledger.deletedContracts().empty());
+    CHECK(ledger.find("CTC2") && ledger.find("CTC2")->active);
+    for (auto* item : classes) delete item;
+    for (auto* item : tutors) delete item;
+    for (auto* item : students) delete item;
+    FileManager::setDataDirectory("");
+    fs::remove_all(dir);
+}
+
+static void testClassChangesAndReceipts() {
+    section("Khóa ghép lớp, bổ sung môn, dời ngày học và hủy phiếu thu");
+    namespace fs = filesystem;
+    auto dir = fs::temp_directory_path() / ("tutorflow_changes_" + to_string(time(nullptr)));
+    bool created = fs::create_directory(dir);
+    CHECK(created);
+    if (!created) return;
+    FileManager::setDataDirectory(dir.string());
+    const string hours = "T2 14:00-21:00";
+    auto student = makeStudent({"Toán", "Anh"}, "Hải Châu", hours, "200000");
+    Vector<Student*> students{&student};
+    Vector<Tutor*> tutors{makeTutor("GS900", "Nam", {"Toán", "Anh"}, 3, "150000", hours, {"Hải Châu"})};
+    Vector<TutoringClass*> classes;
+    ClassService service(students, tutors, classes);
+    string error;
+    auto lock = [&](bool locked) {
+        Student proposed = student;
+        proposed.setIsLocked(locked);
+        CHECK(service.updateStudent(student, proposed, error));
+        auto saved = FileManager::loadStudents();
+        CHECK(saved.size() == 1 && saved[0]->getIsLocked() == locked);
+        for (auto* item : saved) delete item;
+    };
+    auto lesson = makeClass("LH040", "SV900", "GS900", TutoringClass::OPEN, "10 - Toán", "T2 15:00-16:00");
+    lesson.setGrade(student.getGrade());
+    lesson.setStartDate("20/12/2094");
+    lock(true);
+    CHECK(service.unmatchedSubjects(student).empty());
+    CHECK(!MatchingService::meetsRequirementsForSubject(student, *tutors[0], "Toán"));
+    CHECK(MatchingService::matchForSubject(student, tutors, "Toán").empty());
+    CHECK(!service.create(lesson, error));
+    lock(false);
+    CHECK(service.unmatchedSubjects(student).size() == 2);
+    CHECK(service.create(lesson, error));
+    auto windows = service.availableSlots(student, *tutors[0]);
+    CHECK(windows.size() == 2 && windows[0] == "T2 14:00-15:00" && windows[1] == "T2 16:00-21:00");
+    auto ranges = ScheduleUtils::parseWindows("T2 14:00-15:00,T2 16:00-21:00");
+    CHECK(ranges.size() == 2);
+    CHECK(ScheduleUtils::isSubset("T2 16:00-17:30", ranges));
+    CHECK(!ScheduleUtils::isSubset("T2 14:30-16:30", ranges));
+    CHECK(!ScheduleUtils::valid("T2 14:00-15:00,T2 16:00-21:00"));
+    CHECK(!ScheduleUtils::validLessonDurations("T2 14:00-14:59"));
+    CHECK(ScheduleUtils::validLessonDurations("T2 14:00-14:59,T3 15:00-16:00", "T2 14:00-14:59"));
+    CHECK(!ScheduleUtils::validLessonDurations("T2 15:00-15:59", "T2 14:00-14:59"));
+    auto revised = lesson;
+    revised.setStartDate("27/12/2094");
+    CHECK(service.canChangeStartDate(lesson));
+    CHECK(service.update("LH040", revised, error));
+    auto invalid = revised;
+    invalid.setStartDate("02/09/2026");
+    CHECK(!service.update("LH040", invalid, error));
+    invalid = revised;
+    invalid.setSubject("10 - Toán, Lý");
+    CHECK(!service.update("LH040", invalid, error));
+    invalid.setSubject("10 - Toán, Anh, Tiếng Anh");
+    CHECK(!service.update("LH040", invalid, error));
+    invalid.setSubject("10 - Toán,,Anh");
+    CHECK(!service.update("LH040", invalid, error));
+    revised.setSubject("10 - Toán, Anh");
+    lock(true);
+    CHECK(!service.update("LH040", revised, error));
+    CHECK(student.getEnrolledClasses().size() == 1 && tutors[0]->getCurrentStudents() == 1);
+    lock(false);
+    CHECK(service.update("LH040", revised, error));
+    CHECK(student.getIsMatched() && service.unmatchedSubjects(student).empty());
+    CHECK(!service.update("LH040", lesson, error));
+    CHECK(!service.create(makeClass("LH041", "SV900", "GS900", TutoringClass::OPEN,
+                                    "10 - Anh", "T2 16:00-17:00"), error));
+    lock(true);
+    CHECK(!student.getIsMatched() && student.getEnrolledClasses().size() == 1);
+    lock(false);
+    CHECK(student.getIsMatched());
+
+    ContractService ledger(students, tutors, classes);
+    auto* original = ledger.forClass("LH040");
+    CHECK(ledger.contracts().size() == 1 && original && original->id == "CTC40" && !original->commission);
+    if (original) {
+        auto contract = *original;
+        contract.commission = 300000;
+        CHECK(ledger.update("CTC40", contract, error));
+        PaymentRecord receipt{"", "CTC40", "03/09/2026", 150000, "Đợt đầu"};
+        CHECK(ledger.addPayment(receipt, error));
+        CHECK(ledger.totalRevenue() == 150000 && ledger.outstanding("CTC40") == 150000);
+        CHECK(!service.canChangeStartDate(revised));
+        auto moved = revised;
+        moved.setStartDate("03/01/2095");
+        CHECK(!service.update("LH040", moved, error));
+        CHECK(!ledger.voidPayment("PAY2", "Sai mã", error));
+        CHECK(!ledger.voidPayment("PAY1", "   ", error));
+        CHECK(fs::create_directory(dir / "contracts.txt.tmp"));
+        CHECK(!ledger.voidPayment("PAY1", "Ghi nhầm", error));
+        CHECK(ledger.totalRevenue() == 150000);
+        fs::remove(dir / "contracts.txt.tmp");
+        CHECK(ledger.voidPayment("PAY1", "Ghi nhầm", error));
+        CHECK(!ledger.voidPayment("PAY1", "Hủy lại", error));
+        CHECK(ledger.reload(error));
+        CHECK(ledger.payments().size() == 1 && ledger.payments()[0].isVoided() &&
+              ledger.payments()[0].voidReason == "Ghi nhầm" && ledger.payments()[0].amount == 150000);
+        CHECK(ledger.totalRevenue() == 0 && ledger.revenueByMonth(2026, 9) == 0);
+        CHECK(ledger.hasPaymentHistory("CTC40") && ledger.totalPaid("CTC40") == 0);
+        CHECK(ledger.outstanding("CTC40") == 300000 && !service.canChangeStartDate(revised));
+        CHECK(ledger.addPayment(receipt, error));
+        CHECK(ledger.payments().size() == 2 && ledger.payments()[1].id == "PAY2");
+        CHECK(!ledger.cancel("CTC40", error));
+        CHECK(service.lockClass("LH040", error));
+        CHECK(ledger.reload(error) && ledger.find("CTC40") && !ledger.find("CTC40")->active);
+        CHECK(ledger.outstanding("CTC40") == 0 && ledger.totalPaid("CTC40") == 150000);
+        lock(true);
+        CHECK(service.unlockClass("LH040", error));
+        CHECK(student.getIsLocked() && !student.getIsMatched() && student.getEnrolledClasses().size() == 1);
+        lock(false);
+        CHECK(student.getIsMatched());
+        CHECK(ledger.reload(error));
+        const auto* restored = ledger.forClass("LH040");
+        CHECK(restored && restored->active && !restored->canceledWithClass && restored->id == "CTC40");
+        CHECK(ledger.totalPaid("CTC40") == 150000 && ledger.outstanding("CTC40") == 150000);
+        CHECK(ledger.payments().size() == 2 && ledger.payments()[0].isVoided() && !ledger.payments()[1].isVoided());
+    }
+    for (auto* item : classes) delete item;
+    for (auto* item : tutors) delete item;
+    FileManager::setDataDirectory("");
+    fs::remove_all(dir);
+}
+
+static void testClassContractRenumbering() {
+    section("Đổi chéo mã hợp đồng lớp và giữ đúng từng khoản thu");
+    namespace fs = filesystem;
+    auto dir = fs::temp_directory_path() / ("tutorflow_contract_ids_" + to_string(time(nullptr)));
+    bool created = fs::create_directory(dir);
+    CHECK(created);
+    if (!created) return;
+    FileManager::setDataDirectory(dir.string());
+    auto student = makeStudent({"Toán"}, "Hải Châu", "T2", "200000");
+    auto other = makeStudent({"Toán"}, "Hải Châu", "T3", "200000");
+    other.setPersonID("SV901");
+    auto* tutor = makeTutor("GS900", "Nam", {"Toán"}, 4, "150000", "T2,T3", {"Hải Châu"});
+    auto first = makeClass("LH001", "SV901", "GS900", TutoringClass::OPEN, "10 - Toán", "T3");
+    auto second = makeClass("LH094", "SV900", "GS900", TutoringClass::OPEN, "10 - Toán", "T2");
+    Vector<Student*> students{&student, &other};
+    Vector<Tutor*> tutors{tutor};
+    Vector<TutoringClass*> classes{&first, &second};
+
+    // Không thiếu hợp đồng nào. Hai mã CTC cần đổi chỗ, các mã cùng số khác loại vẫn giữ nguyên.
+    {
+        ofstream out(dir / "contracts.txt");
+        out << "C|CTC94|CLASS|LH001|02/09/2026|150000|200000|0|Hủy sau hai đợt thu\n"
+            << "C|CTC1|CLASS|LH094|03/09/2026|150000|350000|1|Tham chiếu CTC1 cũ\n"
+            << "C|CTS1|STUDENT|SV900|01/09/2026|0|50000|1|Học sinh\n"
+            << "C|CTT94|TUTOR|GS900|01/09/2026|0|60000|1|Gia sư\n"
+            << "P|PAY1|CTC94|04/09/2026|50000|Đợt một\n"
+            << "P|PAY94|CTC1|05/09/2026|100000|Chuyển khoản\n"
+            << "P|PAY2|CTC94|06/09/2026|25000|Đợt hai\n"
+            << "P|PAY3|CTS1|07/09/2026|20000|Thu học sinh\n"
+            << "P|PAY4|CTT94|08/09/2026|30000|Thu gia sư\n";
+    }
+    auto contents = [&] {
+        ifstream in(dir / "contracts.txt", ios::binary);
+        return string(istreambuf_iterator<char>(in), istreambuf_iterator<char>());
+    };
+    const string original = contents();
+    ContractService ledger(students, tutors, classes);
+    string error;
+    auto checkOriginal = [&] {
+        CHECK(contents() == original);
+        CHECK(ledger.find("CTC94") && ledger.find("CTC94")->referenceId == "LH001");
+        CHECK(ledger.find("CTC1") && ledger.find("CTC1")->referenceId == "LH094");
+        CHECK(ledger.totalPaid("CTC94") == 75000 && ledger.totalPaid("CTC1") == 100000);
+        CHECK(ledger.totalRevenue() == 225000);
+    };
+    CHECK(ledger.reload(error));
+    checkOriginal();
+    CHECK(fs::create_directory(dir / "contracts.txt.tmp"));
+    CHECK(!ledger.ensureClassContracts(error));
+    checkOriginal();
+    fs::remove(dir / "contracts.txt.tmp");
+
+    auto checkRenumbered = [&] {
+        CHECK(ledger.contracts().size() == 4 && ledger.payments().size() == 5);
+        const auto* a = ledger.find("CTC1");
+        const auto* b = ledger.find("CTC94");
+        CHECK(a && a->referenceId == "LH001" && a->active && a->issuedDate == "02/09/2026" &&
+              a->commission == 200000 && a->notes == "Hủy sau hai đợt thu");
+        CHECK(b && b->referenceId == "LH094" && b->active && b->issuedDate == "03/09/2026" &&
+              b->commission == 350000 && b->notes == "Tham chiếu CTC1 cũ");
+        CHECK(ledger.find("CTS1") && ledger.find("CTS1")->referenceId == "SV900");
+        CHECK(ledger.find("CTT94") && ledger.find("CTT94")->referenceId == "GS900");
+        CHECK(ledger.nextId("STUDENT") == "CTS2" && ledger.nextId("TUTOR") == "CTT95");
+        CHECK(ContractService::makeNextPaymentId(ledger.payments()) == "PAY95");
+        CHECK(ledger.totalPaid("CTC1") == 75000 && ledger.outstanding("CTC1") == 125000);
+        CHECK(ledger.totalPaid("CTC94") == 100000 && ledger.outstanding("CTC94") == 250000);
+        CHECK(ledger.totalRevenue() == 225000);
+        auto checkPayment = [&](PaymentRecord expected) {
+            for (const auto& payment : ledger.payments()) {
+                if (payment.id != expected.id) continue;
+                CHECK(payment.contractId == expected.contractId && payment.paidDate == expected.paidDate &&
+                      payment.amount == expected.amount && payment.notes == expected.notes);
+                return;
+            }
+            CHECK(false);
+        };
+        checkPayment({"PAY1", "CTC1", "04/09/2026", 50000, "Đợt một"});
+        checkPayment({"PAY94", "CTC94", "05/09/2026", 100000, "Chuyển khoản"});
+        checkPayment({"PAY2", "CTC1", "06/09/2026", 25000, "Đợt hai"});
+        checkPayment({"PAY3", "CTS1", "07/09/2026", 20000, "Thu học sinh"});
+        checkPayment({"PAY4", "CTT94", "08/09/2026", 30000, "Thu gia sư"});
+    };
+    CHECK(ledger.ensureClassContracts(error));
+    checkRenumbered();
+    CHECK(ledger.reload(error));
+    const string synced = contents();
+    CHECK(ledger.ensureClassContracts(error));
+    CHECK(contents() == synced && synced != original);
+    checkRenumbered();
+
+    // Hai hợp đồng của LH001 cùng cần mã CTC1. Dừng đồng bộ và giữ nguyên bằng chứng để xử lý.
+    {
+        ofstream out(dir / "contracts.txt", ios::binary);
+        out << original << "DELETED|C|CTC97|CLASS|LH001|03/09/2026|150000|400000|1|Lưu trữ\n";
+    }
+    const string ambiguous = contents();
+    CHECK(ledger.reload(error));
+    CHECK(!ledger.ensureClassContracts(error) && !error.empty());
+    CHECK(contents() == ambiguous);
+    CHECK(ledger.deletedContracts().size() == 1 && ledger.deletedContracts()[0].id == "CTC97");
+    CHECK(ledger.totalPaid("CTC94") == 75000 && ledger.totalPaid("CTC1") == 100000);
+    delete tutor;
+    FileManager::setDataDirectory("");
+    fs::remove_all(dir);
+}
 
 static void testImplicitDirectoryNeverMixesDatasets() {
     section("Storage regression: implicit data directory is consistent");
@@ -2014,7 +3355,8 @@ static void testStrictGradeMatching() {
     CHECK(service.countInvalidClasses() == 0);
     auto changeHistory = *old;
     changeHistory.setStartDate("02/09/2026");
-    CHECK(service.update("LH902", changeHistory, error));
+    CHECK(!service.update("LH902", changeHistory, error));
+    changeHistory = *old;
     changeHistory.setSchedule("T6");
     CHECK(!service.update("LH902", changeHistory, error));
     CHECK(old->getSchedule() == "T3");
@@ -2070,6 +3412,17 @@ int main() {
     testTransactionJournalRecovery();
     testFailClosedStorageAndOrdering();
     testContractFailureRollbackAndFailClosedReference();
+    testSoftDeleteAndRestore();
+    testCompletedClassContractMigration();
+    testUnlockAfterProfileChanges();
+    testReferencedIdsStayReserved();
+    testSchoolYearPromotion();
+    testTutorGradeCatchupAndAvailability();
+    testOpenClassWithLegacyCancellation();
+    testContractReloadConsistency();
+    testEnsureClassContracts();
+    testClassChangesAndReceipts();
+    testClassContractRenumbering();
     testImplicitDirectoryNeverMixesDatasets();
 
     cout << "\n" << (g_total - g_failed) << "/" << g_total << " kiem tra dat" << endl;

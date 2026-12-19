@@ -4,6 +4,7 @@
 
 #include <QLocale>
 #include <QScreen>
+#include <QSignalBlocker>
 #include <functional>
 #include <type_traits>
 
@@ -22,15 +23,7 @@ inline QString addressError(QString address) {
     return {};
 }
 
-inline bool fitsGrade(string subject, int grade) {
-    string key = SubjectUtils::canonical(subject);
-    if (key == "tieng viet") return grade <= 5;
-    if (key == "van" || key == "ly" || key == "hoa" || key == "sinh" ||
-        key == "khoa hoc tu nhien" || key == "giao duc cong dan") return grade >= 6;
-    if (key == "tin hoc" || key == "cong nghe") return grade >= 3;
-    if (key == "su" || key == "dia") return grade >= 4;
-    return true;
-}
+using SubjectUtils::fitsGrade;
 
 inline bool fitsAnyGrade(string subject, Vector<string>& grades) {
     for (auto& grade : grades) {
@@ -135,7 +128,7 @@ private:
         auto names = selected_.join(", ");
         setText(names.isEmpty() ? "Chọn " + title_ : names.size() <= 30 ? names :
                 QString("Đã chọn %1 %2").arg(selected_.size()).arg(title_));
-        setToolTip(names.isEmpty() ? "Chọn một hoặc nhiều " + title_ : names);
+        setAccessibleDescription(names.isEmpty() ? "Chọn một hoặc nhiều " + title_ : names);
     }
 
     void choose() {
@@ -146,18 +139,25 @@ private:
         layout->setSpacing(16);
         layout->addWidget(label(kind_ == Areas ? "Chọn một hoặc nhiều quận, huyện Đà Nẵng"
                                                : "Chọn một hoặc nhiều " + title_, 13, true));
-        auto* grid = new QGridLayout;
+        auto* scroll = new QScrollArea;
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setStyleSheet("QScrollArea { background:transparent; }");
+        scroll->setWidgetResizable(true);
+        layout->addWidget(scroll, 1);
+        auto* body = new QWidget;
+        auto* grid = new QGridLayout(body);
+        grid->setContentsMargins(0, 0, 0, 0);
         grid->setSpacing(14);
-        layout->addLayout(grid);
+        grid->setAlignment(Qt::AlignTop);
         QVector<QCheckBox*> boxes;
         int columns = kind_ == Grades ? 4 : 2;
         for (int i = 0; i < options_.size(); ++i) {
-            auto* box = new QCheckBox(kind_ == Grades ? "Khối " + options_[i] : options_[i], &dialog);
+            auto* box = new QCheckBox(kind_ == Grades ? "Khối " + options_[i] : options_[i], body);
             box->setChecked(selected_.contains(options_[i]));
             int grade = grade_ ? grade_->currentText().toInt() : 0;
             if (grade && !fitsGrade(options_[i].toStdString(), grade)) {
                 box->setEnabled(box->isChecked());
-                box->setToolTip("Môn này không phù hợp với khối đã chọn.");
+                box->setAccessibleDescription("Môn này không phù hợp với khối đã chọn.");
             }
             box->setStyleSheet("QCheckBox { color:#0F1E4A; font-size:13px; }"
                                "QCheckBox:disabled { color:#8690A9; }"
@@ -167,19 +167,30 @@ private:
             grid->addWidget(box, i / columns, i % columns);
             boxes << box;
         }
+        scroll->setWidget(body);
+        body->setAutoFillBackground(false);
         auto* actions = new QHBoxLayout;
         auto* cancel = button("Hủy", false);
         auto* apply = button("Áp dụng");
+        cancel->setAutoDefault(false);
+        apply->setDefault(true);
         actions->addStretch();
         actions->addWidget(cancel);
         actions->addWidget(apply);
         layout->addLayout(actions);
         connect(cancel, &QPushButton::clicked, &dialog, &QDialog::reject);
         connect(apply, &QPushButton::clicked, &dialog, &QDialog::accept);
+        dialog.ensurePolished();
+        const auto available = dialog.screen()->availableGeometry().size() - QSize(32, 64);
+        const auto extra = layout->sizeHint() - scroll->sizeHint();
+        dialog.resize(QSize(qMax(414, grid->sizeHint().width() + extra.width() + 12),
+                            grid->sizeHint().height() + extra.height() + 6).boundedTo(available));
         if (dialog.exec() != QDialog::Accepted) return;
-        selected_.clear();
-        for (int i = 0; i < boxes.size(); ++i)
-            if (boxes[i]->isChecked()) selected_ << options_[i];
+        // Giữ thứ tự môn và khu vực cũ khi người dùng chỉ mở lại danh sách để xem.
+        for (int i = 0; i < boxes.size(); ++i) {
+            if (!boxes[i]->isChecked()) selected_.removeAll(options_[i]);
+            else if (!selected_.contains(options_[i])) selected_ << options_[i];
+        }
         refresh();
     }
 };
@@ -204,16 +215,18 @@ inline QComboBox* choices(QWidget* parent, QString name, QStringList options,
 
 class BirthDatePicker : public QWidget {
     QComboBox *day_, *month_, *year_;
+    int selectedDay_ = 0;
 
     void updateDays() {
-        int day = day_->currentData().toInt();
+        // Không thay ngày 29/02 bằng một ngày khác khi chuyển sang năm không nhuận.
+        const QSignalBlocker block(day_);
         int month = month_->currentData().toInt();
         int year = year_->currentData().toInt();
         // Khi chưa chọn năm vẫn cho phép chọn ngày 29 tháng 2.
         int days = month ? QDate(year ? year : 2000, month, 1).daysInMonth() : 31;
         day_->clear();
         for (int i = 1; i <= days; ++i) day_->addItem(QString::number(i), i);
-        day_->setCurrentIndex(day_->findData(day));
+        day_->setCurrentIndex(day_->findData(selectedDay_));
     }
 
 public:
@@ -225,21 +238,30 @@ public:
         month_ = choices(this, "birthMonth", {}, {}, "Tháng");
         year_ = choices(this, "birthYear", {}, {}, "Năm");
         for (int i = 1; i <= 12; ++i) month_->addItem(QString::number(i), i);
-        int now = QDate::currentDate().year();
-        for (int i = now - minAge; i >= now - maxAge - 1; --i) year_->addItem(QString::number(i), i);
+        const auto today = QDate::currentDate();
+        const int oldest = today.addYears(-maxAge - 1).addDays(1).year();
+        for (int i = today.year() - minAge; i >= oldest; --i) year_->addItem(QString::number(i), i);
         if (date.isValid() && year_->findData(date.year()) < 0)
             year_->addItem(QString::number(date.year()), date.year());
         year_->setCurrentIndex(year_->findData(date.year()));
         month_->setCurrentIndex(month_->findData(date.month()));
+        selectedDay_ = date.day();
         updateDays();
-        day_->setCurrentIndex(day_->findData(date.day()));
         for (auto* field : {day_, month_, year_}) {
             field->setAccessibleName(field->placeholderText() + " sinh");
             layout->addWidget(field, 1);
         }
+        connect(day_, &QComboBox::currentIndexChanged, this, [this] { selectedDay_ = day_->currentData().toInt(); });
         connect(month_, &QComboBox::currentIndexChanged, this, [this] { updateDays(); });
         connect(year_, &QComboBox::currentIndexChanged, this, [this] { updateDays(); });
         setFocusProxy(day_);
+    }
+
+    QComboBox* yearSelector() const { return year_; }
+
+    QComboBox* missingField() const {
+        for (auto* field : {day_, month_, year_}) if (field->currentIndex() < 0) return field;
+        return nullptr;
     }
 
     QString text() {
@@ -277,7 +299,7 @@ public:
             adjust->setAutoDefault(false);
             adjust->setFixedSize(34, 34);
             adjust->setCursor(Qt::PointingHandCursor);
-            adjust->setToolTip(step < 0 ? "Giảm 5.000 đ" : "Tăng 5.000 đ");
+            adjust->setAccessibleName(step < 0 ? "Giảm 5.000 đ" : "Tăng 5.000 đ");
             adjust->setStyleSheet("QPushButton { background:white; color:#2458E6; font-size:18px;"
                                   "border:1px solid #D9E1F6; border-radius:8px; }"
                                   "QPushButton:hover { background:#E6EEFF; }");
@@ -316,7 +338,7 @@ bool edit(QWidget* parent, Profile& draft, bool editing, Vector<Profile*>& recor
     dialog.setWindowTitle((editing ? "Chỉnh sửa " : "Thêm ") + role + "  ·  " + toQ(draft.getPersonID()));
     dialog.setStyleSheet(dialogStyle());
     auto screen = dialog.screen()->availableGeometry();
-    dialog.resize(qMin(790, screen.width() - 32), qMin(tutor ? 625 : 570, screen.height() - 64));
+    dialog.resize(qMin(790, screen.width() - 32), qMin(tutor && editing ? 625 : 588, screen.height() - 64));
     auto* root = new QVBoxLayout(&dialog);
     root->setContentsMargins(16, 16, 16, 16);
     root->setSpacing(12);
@@ -333,6 +355,11 @@ bool edit(QWidget* parent, Profile& draft, bool editing, Vector<Profile*>& recor
     root->addWidget(scroll, 1);
     auto* left = section(columns, "Thông tin cá nhân");
     auto* right = section(columns, tutor ? "Thông tin giảng dạy" : "Nhu cầu học tập");
+    if (dialog.width() < 690) {
+        columns->setDirection(QBoxLayout::TopToBottom);
+        columns->setStretch(0, 0);
+        columns->setStretch(1, 0);
+    }
     auto* personal = left->parentWidget();
     auto* details = right->parentWidget();
     auto* name = new QLineEdit(toQ(draft.getFullName()), personal);
@@ -364,7 +391,8 @@ bool edit(QWidget* parent, Profile& draft, bool editing, Vector<Profile*>& recor
     attachLive(address, checkAddress);
 
     QComboBox *area = nullptr, *grade = nullptr, *academic = nullptr;
-    QComboBox *degree = nullptr, *experience = nullptr, *status = nullptr;
+    QComboBox *degree = nullptr, *experience = nullptr;
+    QCheckBox* tutorLocked = nullptr;
     ChoiceButton *grades = nullptr, *areas = nullptr, *subjects = nullptr;
     string initialSchedule, initialAmount;
     if constexpr (tutor) {
@@ -380,10 +408,19 @@ bool edit(QWidget* parent, Profile& draft, bool editing, Vector<Profile*>& recor
         int years = draft.getYearsOfExperience();
         if (years > 70) experience->addItem(QString("%1 năm").arg(years), years);
         experience->setCurrentIndex(experience->findData(years));
-        status = choices(personal, "tutorStatus", {"Có", "Không"});
-        status->setCurrentIndex(draft.getIsAvailable() ? 0 : 1);
-        status->setToolTip("Gia sư chỉ nhận lớp mới khi còn lịch trống, đủ thông tin và chưa đủ 8 học sinh.");
-        left->addRow(label("Cho phép nhận lớp mới"), status);
+        if (editing) {
+            tutorLocked = new QCheckBox("Khóa nhận lớp mới", personal);
+            tutorLocked->setObjectName("tutorLocked");
+            tutorLocked->setChecked(!draft.getIsAvailable());
+            tutorLocked->setCursor(Qt::PointingHandCursor);
+            tutorLocked->setStyleSheet(
+                "QCheckBox{color:#14274B;font-size:13px;font-weight:600;spacing:8px;padding-top:5px;}"
+                "QCheckBox::indicator{width:17px;height:17px;border:1px solid #91A9D2;border-radius:4px;background:white;}"
+                "QCheckBox::indicator:checked{image:url(:/lucide/check.png);background:#DDE8FF;border-color:#2959DA;}"
+                "QCheckBox:focus{color:#2458E6;}");
+            left->addRow(tutorLocked);
+            left->addRow(label("Các lớp đang dạy vẫn được giữ nguyên.", 12, false, TEXT_MUTED));
+        }
         right->addRow(label("Môn dạy *"), subjects);
         right->addRow(label("Khối muốn dạy *"), grades);
         right->addRow(label("Trình độ / Trường"), degree);
@@ -398,11 +435,19 @@ bool edit(QWidget* parent, Profile& draft, bool editing, Vector<Profile*>& recor
         QStringList options;
         for (int i = 1; i <= 12; ++i) options << QString::number(i);
         grade = choices(details, "grade", options, draft.getGrade(), "Chọn khối lớp");
+        // Chỉ gợi ý khi đổi năm sinh, giữ khối đã lưu khi mở hồ sơ hoặc sửa ngày, tháng.
+        auto* birthYear = dob->yearSelector();
+        QObject::connect(birthYear, &QComboBox::currentIndexChanged, grade, [birthYear, grade] {
+            const auto today = QDate::currentDate();
+            const int schoolYear = GradeUtils::schoolYear(today.year(), today.month());
+            const int level = schoolYear - birthYear->currentData().toInt() - 5;
+            grade->setCurrentIndex(level >= 1 && level <= 12 ? grade->findText(QString::number(level)) : -1);
+        });
         subjects = new ChoiceButton(ChoiceButton::Subjects, draft.getNeedSubjects(), details);
         subjects->filterByGrade(grade);
         academic = choices(details, "academicPerformance", {"Yếu", "Trung bình", "Khá", "Giỏi", "Xuất sắc"},
                            draft.getLearningLevel());
-        right->addRow(label("Khối lớp *"), grade);
+        right->addRow(label("Khối lớp * (có thể điều chỉnh)"), grade);
         right->addRow(label("Môn cần học *"), subjects);
         right->addRow(label("Học lực"), academic);
         initialSchedule = draft.getAvailableSchedule();
@@ -412,19 +457,22 @@ bool edit(QWidget* parent, Profile& draft, bool editing, Vector<Profile*>& recor
     auto* schedule = new ScheduleEditor(toQ(initialSchedule), details);
     schedule->setObjectName("profileSchedule");
     schedule->preview()->setPlaceholderText("Chọn lịch để có thể ghép lớp");
-    right->addRow(label(tutor ? "Học phí / giờ" : "Ngân sách / giờ"), amount);
+    auto* amountLabel = label(tutor ? "Học phí / giờ *" : "Ngân sách / giờ");
+    right->addRow(amountLabel, amount);
     auto* scheduleLabel = label("Ngày và giờ rảnh *");
     right->addRow(scheduleLabel, schedule);
-    if (status) {
-        auto updateLabel = [status, scheduleLabel] {
-            scheduleLabel->setText(status->currentIndex() == 0 ? "Ngày và giờ rảnh *" : "Ngày và giờ rảnh");
+    if (tutorLocked) {
+        auto updateLabel = [scheduleLabel, amountLabel](bool locked) {
+            scheduleLabel->setText(locked ? "Ngày và giờ rảnh" : "Ngày và giờ rảnh *");
+            amountLabel->setText(locked ? "Học phí / giờ" : "Học phí / giờ *");
         };
-        QObject::connect(status, &QComboBox::currentIndexChanged, &dialog, updateLabel);
-        updateLabel();
+        QObject::connect(tutorLocked, &QCheckBox::toggled, &dialog, updateLabel);
+        updateLabel(tutorLocked->isChecked());
     }
 
     auto* feedback = label("Các mục có dấu * là bắt buộc.", 12, false, TEXT_SUBTLE);
     feedback->setObjectName("profileFeedback");
+    feedback->setTextFormat(Qt::PlainText);
     feedback->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     feedback->setWordWrap(true);
     auto* actions = new QHBoxLayout;
@@ -455,12 +503,15 @@ bool edit(QWidget* parent, Profile& draft, bool editing, Vector<Profile*>& recor
             if (message.isEmpty()) return false;
             feedback->setStyleSheet("color:#C62848; font-size:12px;");
             feedback->setText(message);
-            feedback->setToolTip(message);
             field->setFocus();
             scroll->ensureWidgetVisible(field);
             return true;
         };
-        if (invalid(dob, dobError(dob->text(), minAge, maxAge, role))) return;
+        if (auto* missing = dob->missingField()) {
+            invalid(missing, "Chọn đủ ngày, tháng và năm sinh.");
+            return;
+        }
+        if (invalid(dob->yearSelector(), dobError(dob->text(), minAge, maxAge, role))) return;
         QDate birth = QDate::fromString(dob->text(), "dd/MM/yyyy");
         QDate today = QDate::currentDate();
         bool changedBirth = !editing || draft.getDateOfBirth() != dob->text().toStdString();
@@ -484,7 +535,8 @@ bool edit(QWidget* parent, Profile& draft, bool editing, Vector<Profile*>& recor
         if (grades && grades->values().empty()) { invalid(grades, "Vui lòng chọn ít nhất một khối dạy."); return; }
         if constexpr (tutor) {
             int age = today.year() - birth.year();
-            if (birth.addYears(age) > today) --age;
+            if (today.month() < birth.month() ||
+                (today.month() == birth.month() && today.day() < birth.day())) --age;
             int years = experience->currentData().toInt();
             if ((changedBirth || draft.getYearsOfExperience() != years) && years > age - 15) {
                 invalid(experience, QString("Gia sư %1 tuổi. Chọn tối đa %2 năm kinh nghiệm.").arg(age).arg(age - 15));
@@ -500,28 +552,22 @@ bool edit(QWidget* parent, Profile& draft, bool editing, Vector<Profile*>& recor
         } else {
             int level = grade->currentText().toInt();
             for (auto& subject : selected) {
+                // Giữ môn đã đăng ký từ cấp học trước khi chỉ sửa thông tin liên hệ.
+                if (editing && draft.getGrade() == to_string(level) &&
+                    SubjectUtils::contains(draft.getNeedSubjects(), subject)) continue;
                 if (!fitsGrade(subject, level)) {
                     invalid(subjects, QString("Môn %1 không phù hợp với khối %2.").arg(toQ(subject)).arg(level));
                     return;
                 }
             }
-            // Năm học tính từ tháng 9, học sinh vào lớp 1 thường tròn 6 tuổi trong năm đó.
-            int schoolYear = today.month() >= 9 ? today.year() : today.year() - 1;
-            int usualBirthYear = schoolYear - level - 5;
-            bool changedGrade = draft.getGrade() != grade->currentText().toStdString();
-            if ((changedBirth || changedGrade) &&
-                (birth.year() > usualBirthYear + 2 || birth.year() < usualBirthYear - 3)) {
-                invalid(grade, QString("Kiểm tra ngày sinh. Học sinh khối %1 thường sinh năm %2.")
-                               .arg(level).arg(usualBirthYear));
-                return;
-            }
         }
         if (invalid(amount, moneyError(amount->text(), tutor ? "Học phí" : "Ngân sách")) ||
             invalid(schedule, scheduleInputError(schedule->text()))) return;
+        const bool canAcceptClasses = !tutorLocked || !tutorLocked->isChecked();
         if constexpr (tutor) {
-            if (status->currentIndex() == 0 &&
-                (invalid(amount, amount->text().toLongLong() > 0 ? QString() : "Chọn học phí lớn hơn 0 để nhận lớp.") ||
-                 invalid(schedule, schedule->text().isEmpty() ? "Chọn ngày rảnh để nhận lớp." : QString()))) return;
+            if (canAcceptClasses &&
+                (invalid(amount, amount->text().toLongLong() > 0 ? QString() : "Học phí phải lớn hơn 0 để nhận lớp.") ||
+                 invalid(schedule, schedule->text().isEmpty() ? "Chọn ngày và giờ rảnh để nhận lớp." : QString()))) return;
         } else if (invalid(schedule, schedule->text().isEmpty() ? "Chọn ngày học để tìm gia sư." : QString())) {
             return;
         }
@@ -532,9 +578,9 @@ bool edit(QWidget* parent, Profile& draft, bool editing, Vector<Profile*>& recor
         }
         btnSave->setEnabled(false);
         Profile original = draft;
-        draft.setFullName(fullName.toStdString());
+        if (!editing || name->text() != toQ(original.getFullName())) draft.setFullName(fullName.toStdString());
         if (!editing || contact.toStdString() != original.getPhone()) draft.setPhone(digits);
-        draft.setAddress(street.toStdString());
+        if (!editing || address->text() != toQ(original.getAddress())) draft.setAddress(street.toStdString());
         draft.setGender(gender->currentData().toString().toStdString());
         draft.setDateOfBirth(dob->text().toStdString());
         if constexpr (tutor) {
@@ -545,10 +591,14 @@ bool edit(QWidget* parent, Profile& draft, bool editing, Vector<Profile*>& recor
             draft.setRatePerHour(amount->text().toStdString());
             draft.setAvailability(schedule->text().toStdString());
             draft.setTeachingAreas(areas->values());
-            draft.setIsAvailable(status->currentIndex() == 0);
+            draft.setIsAvailable(canAcceptClasses);
         } else {
             draft.setArea(area->currentData().toString().toStdString());
             draft.setGrade(grade->currentText().toStdString());
+            if (!editing) {
+                const auto today = QDate::currentDate();
+                draft.setGradeYear(GradeUtils::schoolYear(today.year(), today.month()));
+            }
             draft.setNeedSubjects(selected);
             draft.setAvailableSchedule(schedule->text().toStdString());
             draft.setLearningLevel(academic->currentData().toString().toStdString());
@@ -568,19 +618,25 @@ bool edit(QWidget* parent, Profile& draft, bool editing, Vector<Profile*>& recor
 }
 
 template <class Profile>
-QString add(QWidget* parent, Vector<Profile*>& records, function<bool()> persist,
-            function<void()> refresh) {
+QString add(QWidget* parent, Vector<Profile*>& records, function<string()> nextId,
+            function<bool()> persist, function<void()> refresh) {
     constexpr bool tutor = is_same_v<Profile, Tutor>;
     string prefix = tutor ? "GS" : "SV";
     QString role = tutor ? "gia sư" : "học sinh";
+    QString lastSaved;
     for (;;) {
         Profile draft;
-        string id = IdGenerator::nextFor(prefix, records, [](Profile* x) { return x->getPersonID(); });
+        string id = nextId();
+        if (id.empty() || !FileManager::storageError().empty()) {
+            QMessageBox::warning(parent, "Không thể tạo hồ sơ", FileManager::storageError().empty()
+                ? "Không đọc được sổ hợp đồng để kiểm tra mã đã sử dụng." : toQ(FileManager::storageError()));
+            return lastSaved;
+        }
         auto error = idError(toQ(id), toQ(prefix), "Mã " + role, [&](string key) {
             for (auto* item : records) if (item && item->getPersonID() == key) return true;
             return false;
         });
-        if (!error.isEmpty()) { QMessageBox::warning(parent, "Không thể tạo mã", error); return {}; }
+        if (!error.isEmpty()) { QMessageBox::warning(parent, "Không thể tạo mã", error); return lastSaved; }
         draft.setPersonID(id);
         if constexpr (!tutor) draft.setPreferredTutorGender("Khong");
         if (!edit(parent, draft, false, records, [&](string& message) {
@@ -589,14 +645,16 @@ QString add(QWidget* parent, Vector<Profile*>& records, function<bool()> persist
             if (persist()) return true;
             records.pop_back();
             delete item;
-            message = "Không thể lưu dữ liệu. Dữ liệu cũ không bị thay đổi.";
+            message = FileManager::storageError();
+            if (message.empty()) message = "Không thể lưu dữ liệu. Dữ liệu cũ không bị thay đổi.";
             return false;
-        })) return {};
+        })) return lastSaved;
+        lastSaved = toQ(id);
         refresh();
         UiFeedback::notify(parent, "Đã lưu bản ghi thành công.");
         if (QMessageBox::question(parent, "Nhập thêm bản ghi",
             "Đã lưu " + role + ". Bạn có muốn nhập tiếp không?",
-            QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return toQ(id);
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return lastSaved;
     }
 }
 

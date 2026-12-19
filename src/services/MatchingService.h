@@ -13,7 +13,7 @@ class ClassService;
 
 struct MatchResult {
     Tutor* tutor = nullptr;
-    string freeSchedule;
+    string freeSchedule; // Có thể có nhiều khung giờ để chọn trong cùng một ngày.
 
     double experienceScore = 0.0; // Tối đa 25 điểm
     double locationScore = 0.0;   // Tối đa 10 điểm
@@ -42,7 +42,7 @@ public:
     static constexpr int kMaxStudentsPerTutor = 8;
 
     // Kiểm tra hồ sơ gia sư trước khi xét nhu cầu của từng học sinh.
-    static string tutorProfileBlockReason(Tutor& tutor);
+    static string tutorProfileBlockReason(Tutor& tutor, ClassService* bookings = nullptr);
 
     // Chỉ xét các môn đã chọn. Nếu có danh sách lớp, loại cả môn đã ghép và giờ đã bận.
     static MatchAnalysis analyzeForSubjects(Student& student, Vector<Tutor*>& tutors,
@@ -55,7 +55,7 @@ public:
 
     // Kiểm tra điều kiện bắt buộc trước khi tạo lớp.
     static bool meetsRequirementsForSubjects(Student& student, Tutor& tutor,
-                                             Vector<string> requestedSubjects);
+                                             Vector<string> requestedSubjects, ClassService* bookings = nullptr);
     static bool meetsRequirementsForSubject(Student& student, Tutor& tutor, string requestedSubject);
 
     // Trường hợp cần một gia sư dạy tất cả các môn học sinh đã đăng ký.

@@ -7,6 +7,7 @@
 #include <QLineEdit>
 #include <QComboBox>
 #include <QLabel>
+#include <QMap>
 #include <QPushButton>
 #include <QVector>
 
@@ -14,6 +15,7 @@ using namespace std;
 
 // Giao diện dùng ContractService để kiểm tra và lưu hợp đồng, khoản thu.
 class ContractPage : public QWidget {
+    Q_OBJECT
 public:
     ContractPage(Vector<Student*>& students, Vector<Tutor*>& tutors,
                  Vector<TutoringClass*>& classes, QWidget* parent = nullptr);
@@ -25,17 +27,23 @@ public:
     int64_t paidThisMonth(int year, int month);
     int64_t monthlyRevenue(int year, int month);
 
+signals:
+    void classLockRequested(QString classId);
+    void ledgerChanged();
+
 private:
+    void refreshClassHistory();
+    TutoringClass* classForDisplay(const ContractRecord& record);
     void renderTables(bool firstPage = false);
     void resetFilters();
-    void focusContract(string id);
-    void editContract(bool creating, string classId = {});
+    bool focusContract(string id);
+    void editContract();
     void recordPayment();
     void viewDetails();
     QString contractHtml(const ContractRecord& record);
     void exportPdf();
-    void deleteContract();
-    void cancelContract();
+    static void saveContractPdf(QWidget* parent, const QString& id, const QString& html);
+    bool voidPayment(const ContractRecord& record, QWidget* parent);
     QWidget* rowActions(int row, const ContractRecord& record, int64_t paid);
     const ContractRecord* selected();
     QString studentLabel(const ContractRecord& record);
@@ -45,6 +53,10 @@ private:
     Vector<Tutor*>& tutors_;
     Vector<TutoringClass*>& classes_;
     ContractService service_;
+    // Dùng khi tìm kiếm, xem và in hợp đồng của lớp đã khóa.
+    QMap<QString, TutoringClass> lockedClasses_;
+    QMap<QString, QString> archivedStudents_;
+    QMap<QString, QString> archivedTutors_;
     QTableWidget* table_ = nullptr;
     QComboBox* contractFilter_ = nullptr;
     QComboBox* classFilter_ = nullptr;
@@ -58,5 +70,4 @@ private:
     QLabel* collected_ = nullptr;
     QLabel* outstanding_ = nullptr;
     QLabel* empty_ = nullptr;
-    QPushButton* add_ = nullptr;
 };

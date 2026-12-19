@@ -58,7 +58,7 @@ bool contains(const Vector<string>& days, string day) {
     return false;
 }
 
-Vector<Slot> parseSlots(string text) {
+static Vector<Slot> parseEntries(string text, bool onePerDay) {
     Vector<Slot> result;
     auto parts = TextUtils::splitTrimmed(text, ',');
     // Đếm dấu phẩy để phát hiện cả mục rỗng bị bỏ qua khi tách lịch.
@@ -86,12 +86,20 @@ Vector<Slot> parseSlots(string text) {
             }
             entry.hasTime = true;
         }
-        if (!validDay(entry.day) || findDay(result, entry.day)) {
+        if (!validDay(entry.day) || (onePerDay && findDay(result, entry.day))) {
             return {};
         }
         result.push_back(entry);
     }
     return result;
+}
+
+Vector<Slot> parseSlots(string text) {
+    return parseEntries(text, true);
+}
+
+Vector<Slot> parseWindows(string text) {
+    return parseEntries(text, false);
 }
 
 string formatSlot(Slot slot) {
@@ -114,6 +122,20 @@ Vector<string> parse(string text) {
 
 bool valid(string value, bool mayBeEmpty) {
     return TextUtils::trim(value).empty() ? mayBeEmpty : !parseSlots(value).empty();
+}
+
+bool validLessonDurations(string schedule, string previous) {
+    auto lessons = parseSlots(schedule);
+    if (lessons.empty()) return TextUtils::trim(schedule).empty();
+    auto saved = parseSlots(previous);
+    for (const auto& lesson : lessons) {
+        if (!lesson.hasTime || lesson.end - lesson.start >= kMinLessonMinutes) continue;
+        // Chỉ giữ buổi ngắn đã lưu nếu cả thứ và hai mốc giờ đều không đổi.
+        auto* original = findDay(saved, lesson.day);
+        if (!original || !original->hasTime || original->start != lesson.start ||
+            original->end != lesson.end) return false;
+    }
+    return true;
 }
 
 Vector<Slot> commonSlots(string left, string right) {
@@ -142,20 +164,26 @@ bool intersects(string left, string right) {
 }
 
 bool isSubset(string requested, string availability) {
-    return isSubset(requested, parseSlots(availability));
+    return isSubset(requested, parseWindows(availability));
 }
 
-bool isSubset(string requested, const Vector<Slot>& availability) {
+bool isSubset(string requested, const Vector<Slot>& availability, bool allowLegacyDayOnly) {
     auto required = parseSlots(requested);
     if (required.empty()) {
         return false;
     }
     for (auto& entry : required) {
-        auto* allowed = findDay(availability, entry.day);
-        // Với lớp có giờ cụ thể, cả buổi phải nằm trong khoảng thời gian rảnh.
-        if (!allowed || (entry.hasTime && (entry.start < allowed->start || entry.end > allowed->end))) {
-            return false;
+        // Có thể có nhiều khoảng rảnh cùng ngày. Cả buổi phải nằm trong một khoảng.
+        bool fits = false;
+        for (const auto& window : availability) {
+            if (entry.day != window.day) continue;
+            if (entry.hasTime ? (entry.start >= window.start && entry.end <= window.end)
+                              : (!window.hasTime || allowLegacyDayOnly)) {
+                fits = true;
+                break;
+            }
         }
+        if (!fits) return false;
     }
     return true;
 }
@@ -166,12 +194,10 @@ Vector<string> freeSlots(const Vector<Slot>& requested, Vector<Slot> busy) {
     for (auto& window : requested) {
         // Xét lần lượt các khoảng trống trước, giữa và sau các buổi đã xếp.
         int cursor = window.start;
-        Slot best{window.day, 0, 0, true};
-        auto considerGap = [&](int end) {
-            if (end - cursor > best.end - best.start) {
-                best.start = cursor;
-                best.end = end;
-            }
+        auto addGap = [&](int end) {
+            if (end - cursor < kMinLessonMinutes) return;
+            bool timed = window.hasTime || cursor != window.start || end != window.end;
+            result.push_back(formatSlot({window.day, cursor, end, timed}));
         };
         for (auto& booking : busy) {
             if (booking.start >= window.end || cursor >= window.end) {
@@ -180,17 +206,10 @@ Vector<string> freeSlots(const Vector<Slot>& requested, Vector<Slot> busy) {
             if (booking.day != window.day || booking.end <= cursor) {
                 continue;
             }
-            considerGap(booking.start);
+            addGap(booking.start);
             cursor = booking.end;
         }
-        considerGap(window.end);
-        if (best.start == best.end) {
-            continue;
-        }
-        if (best.start == window.start && best.end == window.end) {
-            best.hasTime = window.hasTime;
-        }
-        result.push_back(formatSlot(best));
+        addGap(window.end);
     }
     return result;
 }

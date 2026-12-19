@@ -1,10 +1,12 @@
 #pragma once
 
 #include "Student.h"
+#include "Trash.h"
 #include "Tutor.h"
 #include "TutoringClass.h"
 #include "Vector.h"
 
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -12,7 +14,8 @@ using namespace std;
 
 class FileManager {
 public:
-    // Tất cả các tệp của một lần chạy phải thuộc cùng bộ dữ liệu.
+    // Bắt đầu phiên nạp mới. Sau lỗi khôi phục, phải nạp lại toàn bộ
+    // danh sách trong phiên này trước khi tiếp tục chỉnh sửa.
     static void setDataDirectory(string dir);
     static string dataPath(string filename);
     static bool saveTextFile(string filename, string_view content);
@@ -23,13 +26,25 @@ public:
     static Vector<Tutor*> loadTutors();
     static Vector<TutoringClass*> loadClasses();
 
+    // Bật sau khi giao diện đã nạp đủ ba danh sách. Không ghi đè tệp bị sửa ngoài phiên.
+    static bool protectLoadedFiles();
+
+    // Trả về bản sao để giao diện không phải giữ con trỏ vào dữ liệu lưu trữ.
+    static Vector<Student> deletedStudents();
+    static Vector<Tutor> deletedTutors();
+    static Vector<TutoringClass> lockedClasses();
+    static Vector<TutoringClass> deletedClasses();  // Tên cũ của lockedClasses().
+    // Với Kind::Class, giữ chỗ cho cả lớp khóa mới và lớp đã xóa theo định dạng cũ.
+    static Vector<string> deletedIds(Trash::Kind kind);
+
     static void saveStudents(Vector<Student*>& students);
     static void saveTutors(Vector<Tutor*>& tutors);
     static void saveClasses(Vector<TutoringClass*>& classes);
 
-    // Khi ghép lớp, cần lưu lớp mới và trạng thái của cả hai hồ sơ cùng lúc.
+    // Khi hợp đồng thay đổi theo lớp, cả bốn tệp dùng chung một giao dịch.
     static bool saveAll(Vector<Student*>& students, Vector<Tutor*>& tutors,
-                        Vector<TutoringClass*>& classes);
+                        Vector<TutoringClass*>& classes, const Trash::Change* change = nullptr,
+                        const optional<string>& contracts = nullopt);
 
     // Giữ chỗ cho mã yêu cầu cũ để tránh cấp lại khi tạo lớp.
     static Vector<string> legacyRequestIds();

@@ -9,14 +9,13 @@
 
 #include <QDate>
 #include <QGridLayout>
-#include <QHelpEvent>
-#include <QToolTip>
 #include <QPainterPath>
 #include <QLocale>
 #include <QPainter>
 #include <QScrollArea>
 #include <QVBoxLayout>
 #include <algorithm>
+#include <numeric>
 
 using namespace std;
 
@@ -90,15 +89,22 @@ QVBoxLayout* panelBody(QFrame* frame, QString title, QString icon, QColor accent
     return layout;
 }
 
+struct Status {
+    QString name, color;
+    bool hideWhenEmpty = false;
+};
+
 class Ring final : public QWidget {
-    QColor first_, second_;
-    int count_ = 0, total_ = 0;
+    QVector<QColor> colors_;
+    QVector<int> counts_;
+    int total_ = 0;
 public:
-    Ring(QString first, QString second) : first_(first), second_(second) {
+    explicit Ring(const QVector<Status>& states) {
+        for (const auto& state : states) colors_.append(QColor(state.color));
         setFixedHeight(110);
     }
-    void setCounts(int count, int total) {
-        count_ = count;
+    void setCounts(const QVector<int>& counts, int total) {
+        counts_ = counts;
         total_ = total;
         update();
     }
@@ -107,25 +113,29 @@ public:
         p.setRenderHint(QPainter::Antialiasing);
         auto center = QRectF(rect()).center();
         QRectF circle(center.x() - 45, center.y() - 45, 90, 90);
-        QLinearGradient primary(circle.topLeft(), circle.bottomRight());
-        primary.setColorAt(0, first_.lighter(138));
-        primary.setColorAt(1, first_.darker(110));
-        QLinearGradient other(circle.topLeft(), circle.bottomRight());
-        other.setColorAt(0, second_);
-        other.setColorAt(1, second_.lighter(145));
-        p.setPen(QPen(total_ ? QBrush(other) : QBrush(QColor("#E8EDF6")), 12));
-        p.drawEllipse(circle);
-        if (count_ == total_ && total_) {
-            p.setPen(QPen(primary, 12));
+        if (!total_) {
+            p.setPen(QPen(QColor("#E8EDF6"), 12));
             p.drawEllipse(circle);
-        } else if (count_) {
-            // Kẻ vạch trắng giữa hai phần mà không che các nhóm rất nhỏ.
-            int angle = qRound(360.0 * 16 * count_ / total_);
-            int gap = min({24, angle / 4, (5760 - angle) / 4});
-            p.setPen(QPen(Qt::white, 13, Qt::SolidLine, Qt::FlatCap));
-            p.drawArc(circle, 90 * 16 + gap, -angle - 2 * gap);
-            p.setPen(QPen(primary, 12, Qt::SolidLine, Qt::FlatCap));
-            p.drawArc(circle, 90 * 16 - gap, -angle + 2 * gap);
+        }
+        // Tính góc theo số lượng gốc để các nhóm nhỏ vẫn có phần trên vòng tròn.
+        constexpr int fullCircle = 360 * 16;
+        int sum = 0, start = 0;
+        for (int i = 0; i < counts_.size(); ++i) {
+            if (!counts_[i]) continue;
+            sum += counts_[i];
+            int end = qRound(double(fullCircle) * sum / total_);
+            int angle = end - start;
+            QLinearGradient fill(circle.topLeft(), circle.bottomRight());
+            fill.setColorAt(0, colors_[i].lighter(135));
+            fill.setColorAt(1, colors_[i].darker(110));
+            p.setPen(QPen(fill, 12, Qt::SolidLine, Qt::FlatCap));
+            if (counts_[i] == total_) {
+                p.drawEllipse(circle);
+            } else {
+                int gap = min(24, angle / 4);
+                p.drawArc(circle, 90 * 16 - start - gap, -(angle - 2 * gap));
+            }
+            start = end;
         }
         QFont text = font();
         text.setPixelSize(11);
@@ -149,45 +159,66 @@ struct Category {
 } // namespace
 
 class StatisticsView::StateCard final : public QFrame {
+    struct Row {
+        QWidget* line;
+        QLabel* count;
+        bool hideWhenEmpty;
+    };
     Ring* ring_;
-    QLabel *countA_, *countB_;
+    QVector<Row> rows_;
+
 public:
-    StateCard(QString title, QString first, QString second,
-              QString primary, QString secondary, QString icon) {
-        auto* body = panelBody(this, title, icon, primary);
-        ring_ = new Ring(primary, secondary);
+    StateCard(QString title, QString icon, const QVector<Status>& states) {
+        auto* body = panelBody(this, title, icon, states.first().color);
+        ring_ = new Ring(states);
+        ring_->setAccessibleName(title);
         body->addWidget(ring_);
-        auto row = [&](QString name, QString color) {
-            auto* line = new QHBoxLayout;
+        for (const auto& state : states) {
+            auto* row = new QWidget;
+            auto* line = new QHBoxLayout(row);
+            line->setContentsMargins(0, 0, 0, 0);
             line->setSpacing(7);
             auto* dot = new QWidget;
             dot->setFixedSize(9, 9);
-            dot->setStyleSheet("background:" + color + ";border-radius:4px;");
+            dot->setStyleSheet("background:" + state.color + ";border-radius:4px;");
             line->addWidget(dot);
-            auto* caption = label(name, 13, false, TEXT_SUBTLE);
+            auto* caption = label(state.name, 13, false, TEXT_SUBTLE);
             caption->setWordWrap(true);
             line->addWidget(caption, 1);
             auto* count = label("0", 13, true);
             line->addWidget(count);
-            body->addLayout(line);
-            return count;
-        };
-        countA_ = row(first, primary);
-        countB_ = row(second, secondary);
-        ring_->setAccessibleName(title);
+            body->addWidget(row);
+            rows_.push_back({row, count, state.hideWhenEmpty});
+        }
+        body->addStretch();
     }
-    void setCounts(int a, int b) {
-        int total = a + b;
-        ring_->setCounts(a, total);
+
+    void setCounts(const QVector<int>& counts) {
+        Q_ASSERT(counts.size() == rows_.size());
+        const int total = accumulate(counts.begin(), counts.end(), 0);
+        ring_->setCounts(counts, total);
         ring_->setAccessibleDescription(total ? QString("Tổng số %1").arg(total) : "Chưa có dữ liệu");
-        ring_->setToolTip(ring_->accessibleDescription());
-        int share = total ? qRound(100.0 * a / total) : 0;
-        auto set = [total](QLabel* field, int n, int percent) {
-            field->setText(total ? QString("%1  ·  %2%").arg(n).arg(percent) : QString("0   ·   —"));
-            field->setToolTip(field->text());
-        };
-        set(countA_, a, share);
-        set(countB_, b, 100 - share);
+
+        // Chia phần trăm còn dư cho các nhóm có phần lẻ lớn nhất để tổng luôn bằng 100%.
+        QVector<int> shares(counts.size()), remainders(counts.size());
+        if (total) {
+            int remaining = 100;
+            for (int i = 0; i < counts.size(); ++i) {
+                shares[i] = 100LL * counts[i] / total;
+                remainders[i] = 100LL * counts[i] % total;
+                remaining -= shares[i];
+            }
+            while (remaining-- > 0) {
+                auto largest = max_element(remainders.begin(), remainders.end());
+                ++shares[largest - remainders.begin()];
+                *largest = -1;
+            }
+        }
+        for (int i = 0; i < rows_.size(); ++i) {
+            const auto& row = rows_[i];
+            row.line->setVisible(!row.hideWhenEmpty || counts[i] > 0);
+            row.count->setText(total ? QString("%1  ·  %2%").arg(counts[i]).arg(shares[i]) : QString("0   ·   —"));
+        }
     }
 };
 
@@ -240,7 +271,6 @@ public:
         int nonEmpty = 0;
         for (auto& item : values) if (item.value > 0) ++nonEmpty;
         summary_->setText(nonEmpty ? summary.arg(nonEmpty) : QString("Chưa có dữ liệu"));
-        summary_->setToolTip(summary_->text());
         while (rows_.size() > values.size()) {
             auto row = rows_.takeLast();
             grid_->setRowStretch(static_cast<int>(rows_.size()), 0);
@@ -267,10 +297,7 @@ public:
             row.name->setText(item.name);
             row.amount->setText(QString::number(item.value));
             row.bar->setFraction(scale ? double(item.value) / scale : 0.0);
-            auto hint = item.name + "  ·  " + row.amount->text();
-            row.name->setToolTip(hint);
-            row.amount->setToolTip(hint);
-            row.bar->setToolTip(hint);
+            row.bar->setAccessibleName(item.name + "  ·  " + row.amount->text());
         }
     }
 };
@@ -292,18 +319,6 @@ private:
             auto& item = entries_[index];
             QString amount = kind_ == Revenue ? money(item.value) : QString::number(item.value);
             return item.name + "  ·  " + amount;
-        }
-
-        bool event(QEvent* event) override {
-            if (event->type() == QEvent::ToolTip && !entries_.isEmpty() && width() > 0) {
-                auto* help = static_cast<QHelpEvent*>(event);
-                int index = help->pos().x() * entries_.size() / width();
-                if (index >= 0 && index < entries_.size()) {
-                    QToolTip::showText(help->globalPos(), detail(index), this);
-                    return true;
-                }
-            }
-            return QWidget::event(event);
         }
 
         void paintEvent(QPaintEvent*) override {
@@ -369,7 +384,13 @@ private:
                 p.setFont(text);
                 p.setPen(QColor(TEXT_SUBTLE));
                 p.drawText(QRectF(i * step, baseline + 5, step, 18), Qt::AlignCenter, name);
+                // Hiển thị cùng đơn vị cho cả 12 tháng. Giữ số chính xác trong phần mô tả.
                 QString amount = QString::number(item.value / unit_);
+                if (item.value % unit_ != 0) {
+                    const double scaled = double(item.value) / unit_;
+                    amount = scaled < 0.1 ? "<0,1" :
+                        QLocale(QLocale::Vietnamese).toString(scaled, 'f', scaled < 10 ? 1 : 0);
+                }
                 text.setBold(true);
                 p.setFont(text);
                 auto amountWidth = p.fontMetrics().horizontalAdvance(amount);
@@ -420,21 +441,33 @@ public:
     void setData(QVector<Category> values, QString summary) {
         qint64 total = 0;
         int nonEmpty = 0;
-        bool thousands = kind_ == Revenue;
+        qint64 largest = 0;
         for (auto& item : values) {
             if (item.value > 0) ++nonEmpty;
-            if (item.value % 1000 != 0) thousands = false;
+            largest = max(largest, item.value);
             total += item.value;
         }
         QString amount = kind_ == Revenue ? money(total)
                                          : QString::number(kind_ == Starts ? total : nonEmpty);
         QString caption = nonEmpty ? summary.arg(amount) : "Chưa có dữ liệu";
-        if (thousands && nonEmpty) caption += "   ·   Đơn vị nghìn đồng";
+        qint64 unit = 1;
+        if (kind_ == Revenue && nonEmpty) {
+            const QStringList units = {"đồng", "nghìn đồng", "triệu đồng", "tỷ đồng", "nghìn tỷ đồng", "triệu tỷ đồng", "tỷ tỷ đồng"};
+            int index = 0;
+            while (largest / unit >= 1000 && index + 1 < units.size()) {
+                unit *= 1000;
+                ++index;
+            }
+            caption += "   ·   Đơn vị " + units[index];
+            for (const auto& entry : values) {
+                if (entry.value % unit) {
+                    caption += " (làm tròn)";
+                    break;
+                }
+            }
+        }
         summary_->setText(caption);
-        summary_->setToolTip(caption);
-        if (kind_ == Revenue && nonEmpty && !thousands)
-            summary_->setText(caption + "   ·   Rê chuột để xem từng tháng");
-        graph_->showData(values, thousands ? 1000 : 1);
+        graph_->showData(values, unit);
     }
 };
 
@@ -458,13 +491,7 @@ StatisticsView::StatisticsView(QWidget* parent) : QWidget(parent) {
     top->setContentsMargins(0, 0, 0, 0);
     top->setSpacing(12);
     top->addWidget(pageIcon("chart-column"));
-    auto* titles = new QVBoxLayout;
-    titles->setSpacing(2);
-    titles->addWidget(label("Thống kê", 24, true));
-    auto* subtitle = label("Theo dõi kết quả ghép lớp và các khoản phí đã thu.", 13, false, TEXT_SUBTLE);
-    subtitle->setWordWrap(true);
-    titles->addWidget(subtitle);
-    top->addLayout(titles, 1);
+    top->addWidget(label("Thống kê", 24, true), 1);
     auto* reload = new QPushButton("Làm mới", banner);
     connect(reload, &QPushButton::clicked, this, &StatisticsView::refreshRequested);
     reload->setObjectName("statsRefresh");
@@ -481,14 +508,23 @@ StatisticsView::StatisticsView(QWidget* parent) : QWidget(parent) {
     };
     stack->addWidget(new PanelRow({
         metric("Tỷ lệ ghép đủ môn", "statMatchRate", matchRate_, royal),
-        metric("Gia sư nhận lớp", "statAvailTutors", receiving_, violet),
+        metric("Gia sư sẵn sàng", "statAvailTutors", receiving_, violet),
         metric("Tổng hợp đồng", "statContractsCount", contractCount_, amber),
         metric("Thực thu tháng này", "statMonthlyRevenue", monthlyPaid_, green)
     }));
-    students_ = new StateCard("Học sinh", "Đã ghép đủ", "Cần ghép", royal, cyan, "users");
-    tutors_ = new StateCard("Gia sư", "Nhận lớp", "Không nhận lớp", violet, pink, "graduation-cap");
-    classes_ = new StateCard("Lớp học", TutoringClass::OPEN, TutoringClass::COMPLETED, green, "#5699FD", "book-open");
-    contracts_ = new StateCard("Hợp đồng", "Có hiệu lực", "Đã hủy", amber, "#FA6282", "file-text");
+    const QString lockedColor = "#FA6282";
+    students_ = new StateCard("Học sinh", "users", {
+        {STUDENT_MATCHED, royal}, {STUDENT_NEEDS_TUTOR, cyan}, {STUDENT_LOCKED, lockedColor}
+    });
+    tutors_ = new StateCard("Gia sư", "graduation-cap", {
+        {TUTOR_READY, violet}, {TUTOR_LOCKED, lockedColor}, {TUTOR_UNAVAILABLE, amber, true}
+    });
+    classes_ = new StateCard("Lớp học", "book-open", {
+        {TutoringClass::OPEN, green}, {CLASS_LOCKED, lockedColor}
+    });
+    contracts_ = new StateCard("Hợp đồng", "file-text", {
+        {CONTRACT_ACTIVE, amber}, {CONTRACT_CANCELLED, lockedColor}
+    });
     stack->addWidget(new PanelRow({students_, tutors_, classes_, contracts_}));
 
     grades_ = new Plot("Học sinh theo khối", royal, Plot::Grades);
@@ -510,24 +546,28 @@ StatisticsView::StatisticsView(QWidget* parent) : QWidget(parent) {
 
 void StatisticsView::refresh(Vector<Student*>& students, Vector<Tutor*>& tutors,
                              Vector<TutoringClass*>& classes, int receivingTutors,
-                             ContractPage* contractPage) {
-    QDate today = QDate::currentDate();
+                             int lockedClassCount, ContractPage* contractPage) {
+    const QDate today = QDate::currentDate();
     QDate first = QDate(today.year(), today.month(), 1).addMonths(-11);
-    int matched = 0, open = 0, completed = 0;
-    int studentCount = static_cast<int>(students.size());
-    int tutorCount = static_cast<int>(tutors.size());
+    const int open = static_cast<int>(classes.size());
+    int matched = 0;
+    int studentCount = 0;
+    int lockedTutors = 0;
     QVector<int> grades(12), starts(12);
     SubjectCounts subjects;
     for (auto* student : students) {
-        if (student->getIsMatched()) ++matched;
         int grade = QString::fromStdString(student->getGrade()).toInt();
         if (grade >= 1 && grade <= 12) ++grades[grade - 1];
+        if (student->getIsLocked()) continue;
+        ++studentCount;
+        if (student->getIsMatched()) ++matched;
         subjects.count(student->getNeedSubjects(), subjects.students);
     }
-    for (auto* tutor : tutors) subjects.count(tutor->getSubjects(), subjects.tutors);
+    for (auto* tutor : tutors) {
+        if (!tutor->getIsAvailable()) ++lockedTutors;
+        subjects.count(tutor->getSubjects(), subjects.tutors);
+    }
     for (auto* item : classes) {
-        if (item->getStatus() == TutoringClass::OPEN) ++open;
-        else if (item->getStatus() == TutoringClass::COMPLETED) ++completed;
         auto start = QDate::fromString(QString::fromStdString(item->getStartDate()), "dd/MM/yyyy");
         if (start.isValid() && start >= first && start <= today)
             ++starts[(start.year() - first.year()) * 12 + start.month() - first.month()];
@@ -538,12 +578,13 @@ void StatisticsView::refresh(Vector<Student*>& students, Vector<Tutor*>& tutors,
     receiving_->setText(QString::number(receivingTutors));
     contractCount_->setText(QString::number(contractPage ? contractPage->contractCount() : 0));
     monthlyPaid_->setText(money(paid));
-    for (auto* metric : {matchRate_, receiving_, contractCount_, monthlyPaid_}) metric->setToolTip(metric->text());
-    students_->setCounts(matched, studentCount - matched);
-    tutors_->setCounts(receivingTutors, tutorCount - receivingTutors);
-    classes_->setCounts(open, completed);
+    const int lockedStudents = static_cast<int>(students.size()) - studentCount;
+    const int unavailable = static_cast<int>(tutors.size()) - receivingTutors - lockedTutors;
+    students_->setCounts({matched, studentCount - matched, lockedStudents});
+    tutors_->setCounts({receivingTutors, lockedTutors, unavailable});
+    classes_->setCounts({open, lockedClassCount});
     int active = contractPage ? contractPage->activeContractCount() : 0;
-    contracts_->setCounts(active, contractPage ? contractPage->contractCount() - active : 0);
+    contracts_->setCounts({active, contractPage ? contractPage->contractCount() - active : 0});
 
     // Sắp xếp hai biểu đồ theo cùng thứ tự môn học.
     auto keys = subjects.names.keys();
@@ -571,7 +612,6 @@ void StatisticsView::refresh(Vector<Student*>& students, Vector<Tutor*>& tutors,
     studentSubjects_->setData(demand, "%1 môn có học sinh đăng ký", scale);
     tutorSubjects_->setData(supply, "%1 môn có gia sư", scale);
     period_->setText(first.toString("MM/yyyy") + "  –  " + today.toString("MM/yyyy"));
-    period_->setToolTip(period_->text());
-    starts_->setData(byMonth, "%1 lớp mới");
+    starts_->setData(byMonth, "%1 lớp đang mở đã bắt đầu");
     revenue_->setData(payments, "Tổng thu %1");
 }

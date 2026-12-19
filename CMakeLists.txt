@@ -61,6 +61,10 @@ add_executable(backend_tests "${test_source_dir}/tests/backend_test.cpp")
 target_link_libraries(backend_tests PRIVATE tutorfinder_core)
 add_test(NAME backend_tests COMMAND backend_tests)
 
+add_executable(storage_recovery_tests "${test_source_dir}/tests/storage_recovery_test.cpp")
+target_link_libraries(storage_recovery_tests PRIVATE tutorfinder_core)
+add_test(NAME storage_recovery_tests COMMAND storage_recovery_tests)
+
 if(BUILD_QT_APP)
     find_package(Qt6 QUIET COMPONENTS Widgets)
     if(Qt6_FOUND)

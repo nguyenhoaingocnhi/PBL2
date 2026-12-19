@@ -2,11 +2,14 @@
 
 #include "FileManager.h"
 #include "TextUtils.h"
+#include "Trash.h"
 #include "Validator.h"
 
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <map>
 #include <set>
 #include <sstream>
 #include <vector>
@@ -99,6 +102,11 @@ bool parseContract(vector<string>& columns, ContractRecord& record) {
     record.issuedDate = columns[4];
     record.active = columns[7] == "1";
     record.notes = columns[8];
+    if (columns.size() == 10) {
+        if (record.type != "CLASS" || record.active ||
+            (columns[9] != "CLASS" && columns[9] != "MANUAL")) return false;
+        record.canceledWithClass = columns[9] == "CLASS";
+    }
 
     uint64_t number;
     return validType(record.type) && parsePositiveId(record.id, prefixFor(record.type), number) &&
@@ -112,6 +120,13 @@ bool parsePayment(vector<string>& columns, PaymentRecord& payment) {
     payment.contractId = columns[2];
     payment.paidDate = columns[3];
     payment.notes = columns[5];
+    if (columns.size() == 9) {
+        payment.voidedDate = columns[7];
+        payment.voidReason = TextUtils::trim(columns[8]);
+        if (columns[6] != "VOID" || payment.voidReason.empty() ||
+            !Validator::isValidDate(payment.voidedDate) ||
+            Validator::compareDates(payment.voidedDate, payment.paidDate) < 0) return false;
+    }
 
     uint64_t number;
     return parsePositiveId(payment.id, "PAY", number) && !payment.contractId.empty() &&
@@ -119,8 +134,16 @@ bool parsePayment(vector<string>& columns, PaymentRecord& payment) {
            payment.amount > 0;
 }
 
-// Dòng C lưu hợp đồng, dòng P lưu một lần thu tiền của hợp đồng đó.
-bool readRecords(Vector<ContractRecord>& contracts, Vector<PaymentRecord>& payments, string& error) {
+// Với hợp đồng lớp, trạng thái lớp là căn cứ duy nhất, kể cả dữ liệu MANUAL cũ.
+bool syncClassStatus(ContractRecord& contract, bool open) {
+    if (contract.active == open && contract.canceledWithClass == !open) return false;
+    contract.active = open;
+    contract.canceledWithClass = !open;
+    return true;
+}
+
+bool readLedgerText(string& text, string& error) {
+    text.clear();
     filesystem::path path(FileManager::dataPath("contracts.txt"));
     error_code fileError;
     if (!filesystem::exists(path, fileError)) {
@@ -137,6 +160,24 @@ bool readRecords(Vector<ContractRecord>& contracts, Vector<PaymentRecord>& payme
         return false;
     }
 
+    char block[8192];
+    while (input) {
+        input.read(block, sizeof(block));
+        text.append(block, static_cast<size_t>(input.gcount()));
+    }
+    if (input.bad() || !input.eof()) {
+        error = "contracts.txt: lỗi đọc file.";
+        return false;
+    }
+    return true;
+}
+
+bool readRecords(Vector<ContractRecord>& contracts, Vector<ContractRecord>& deleted,
+                 Vector<PaymentRecord>& payments, string& error, string* source = nullptr) {
+    string text;
+    if (!readLedgerText(text, error)) return false;
+    istringstream input(text);
+    if (source) *source = move(text);
     set<string> contractIds;
     set<string> contractedClasses;
     set<string> paymentIds;
@@ -144,6 +185,9 @@ bool readRecords(Vector<ContractRecord>& contracts, Vector<PaymentRecord>& payme
     int lineNumber = 0;
     while (getline(input, line)) {
         ++lineNumber;
+        // Tệp UTF-8 do trình soạn thảo Windows lưu có thể có BOM trước dòng đầu.
+        // loadedContent_ vẫn giữ đủ byte gốc để nhận ra thay đổi từ bên ngoài.
+        if (lineNumber == 1 && line.rfind("\xEF\xBB\xBF", 0) == 0) line.erase(0, 3);
         if (!line.empty() && line.back() == '\r') {
             line.pop_back();
         }
@@ -151,19 +195,21 @@ bool readRecords(Vector<ContractRecord>& contracts, Vector<PaymentRecord>& payme
             continue;
         }
 
+        bool inTrash = Trash::stripMarker(line);
         auto columns = fields(line);
-        if (columns.size() == 9 && columns[0] == "C") {
+        if ((columns.size() == 9 || columns.size() == 10) && columns[0] == "C") {
             ContractRecord contract;
             if (!parseContract(columns, contract) || !contractIds.insert(contract.id).second) {
                 error = "contracts.txt: hợp đồng không hợp lệ tại dòng " + to_string(lineNumber);
                 return false;
             }
-            if (contract.type == "CLASS" && !contractedClasses.insert(contract.referenceId).second) {
+            if (!inTrash && contract.type == "CLASS" &&
+                !contractedClasses.insert(contract.referenceId).second) {
                 error = "contracts.txt: lớp " + contract.referenceId + " có nhiều hơn một hợp đồng.";
                 return false;
             }
-            contracts.push_back(contract);
-        } else if (columns.size() == 6 && columns[0] == "P") {
+            (inTrash ? deleted : contracts).push_back(contract);
+        } else if (!inTrash && (columns.size() == 6 || columns.size() == 9) && columns[0] == "P") {
             PaymentRecord payment;
             if (!parsePayment(columns, payment) || !paymentIds.insert(payment.id).second) {
                 error = "contracts.txt: thanh toán không hợp lệ tại dòng " + to_string(lineNumber);
@@ -174,10 +220,6 @@ bool readRecords(Vector<ContractRecord>& contracts, Vector<PaymentRecord>& payme
             error = "contracts.txt: không nhận diện được dòng " + to_string(lineNumber);
             return false;
         }
-    }
-    if (!input.eof()) {
-        error = "contracts.txt: lỗi đọc file.";
-        return false;
     }
     return true;
 }
@@ -206,9 +248,10 @@ bool validPayments(Vector<ContractRecord>& contracts, Vector<PaymentRecord>& pay
     for (auto& payment : payments) {
         auto* contract = findContract(contracts, payment.contractId);
         if (!contract) {
-            error = "contracts.txt: thanh toán tham chiếu hợp đồng không tồn tại.";
+            error = "contracts.txt: thanh toán tham chiếu hợp đồng không tồn tại hoặc đã bị xóa.";
             return false;
         }
+        if (payment.isVoided()) continue;
         if (Validator::dateNumber(payment.paidDate) < Validator::dateNumber(contract->issuedDate)) {
             error = "contracts.txt: thanh toán xảy ra trước ngày lập hợp đồng.";
             return false;
@@ -224,7 +267,7 @@ bool validPayments(Vector<ContractRecord>& contracts, Vector<PaymentRecord>& pay
     for (auto& contract : contracts) {
         int64_t paid = 0;
         for (auto& payment : payments) {
-            if (payment.contractId == contract.id) {
+            if (payment.contractId == contract.id && !payment.isVoided()) {
                 paid += payment.amount;
             }
         }
@@ -259,25 +302,58 @@ bool ContractService::reload(string& error) {
     // Chỉ thay dữ liệu đang dùng khi toàn bộ tệp hợp lệ.
     loadOk_ = false;
     Vector<ContractRecord> contracts;
+    Vector<ContractRecord> deleted;
     Vector<PaymentRecord> payments;
-    if (!readRecords(contracts, payments, error) || !validPayments(contracts, payments, error)) {
+    if (!readRecords(contracts, deleted, payments, error, &loadedContent_) ||
+        !validPayments(contracts, payments, error)) {
         return false;
     }
-    for (auto& contract : contracts) {
-        if (!referenceExists(contract)) {
-            error = "contracts.txt: hợp đồng " + contract.id +
-                    " tham chiếu đến đối tượng không tồn tại. Hãy phục hồi dữ liệu trước khi ghi.";
-            return false;
+    // Khi mở khóa, ClassService đã thêm lớp vào danh sách đang mở trong bộ nhớ.
+    // Chỉ tìm trên đĩa nếu lớp không có trong danh sách đó.
+    optional<map<string, int64_t>> lockedRates;
+    auto lockedRate = [&](const string& classId) -> optional<int64_t> {
+        if (!lockedRates) {
+            lockedRates.emplace();
+            for (auto& lesson : FileManager::lockedClasses()) {
+                lockedRates->emplace(lesson.getClassID(), TextUtils::toLongLong(lesson.getRatePerHour(), -1));
+            }
         }
+        auto it = lockedRates->find(classId);
+        if (it == lockedRates->end()) return nullopt;
+        return it->second;
+    };
+    bool needsClassSync = false;
+    for (auto& contract : contracts) {
+        if (contract.type == "CLASS") {
+            // Kiểm tra cả hợp đồng đã có sẵn trước khi cho thu tiền hoặc in.
+            auto* lesson = findClass(contract.referenceId);
+            const auto rate = lesson ? optional<int64_t>(TextUtils::toLongLong(lesson->getRatePerHour(), -1))
+                                     : lockedRate(contract.referenceId);
+            if (rate && contract.hourlyRate != *rate) {
+                error = "contracts.txt: học phí theo giờ của hợp đồng " + contract.id +
+                        " không khớp với lớp " + contract.referenceId + ".";
+                return false;
+            }
+            // Đồng bộ ngay để danh sách và thống kê dùng cùng trạng thái. Chỉ ghi khi
+            // toàn bộ liên kết đã hợp lệ và dữ liệu gốc vẫn chưa bị thay đổi.
+            if (rate && syncClassStatus(contract, lesson != nullptr)) needsClassSync = true;
+            if (!lesson && rate) continue;
+        }
+        if (referenceExists(contract)) continue;
+        error = "contracts.txt: hợp đồng " + contract.id +
+                " tham chiếu đến đối tượng không tồn tại. Hãy phục hồi dữ liệu trước khi ghi.";
+        return false;
     }
 
     contracts_ = contracts;
+    deletedContracts_ = deleted;
     payments_ = payments;
+    needsClassSync_ = needsClassSync;
     loadOk_ = true;
     return true;
 }
 
-bool ContractService::referenceExists(ContractRecord& record) {
+bool ContractService::referenceExists(const ContractRecord& record) {
     if (record.type == "STUDENT") {
         return hasPerson(students_, record.referenceId);
     }
@@ -306,26 +382,66 @@ bool ContractService::hasReference(string type, string ref) {
     return hasLink(contracts_, type, ref);
 }
 
+// Giữ chỗ cả mã trong hợp đồng lưu trữ để hồ sơ mới không nhận nhầm lịch sử cũ.
+bool ContractService::collectReferenceIds(const string& type, Vector<string>& ids) {
+    Vector<ContractRecord> contracts, deleted;
+    Vector<PaymentRecord> payments;
+    string error;
+    if (!readRecords(contracts, deleted, payments, error)) return false;
+    for (auto* list : {&contracts, &deleted}) {
+        for (const auto& contract : *list) {
+            if (contract.type == type) ids.push_back(contract.referenceId);
+        }
+    }
+    return true;
+}
+
 bool ContractService::hasSavedReference(string type, string ref) {
     Vector<ContractRecord> contracts;
+    Vector<ContractRecord> deleted;
     Vector<PaymentRecord> payments;
     string error;
     // Nếu không đọc được tệp, chặn xóa để tránh làm mất liên kết với hợp đồng.
-    if (!readRecords(contracts, payments, error) || !validPayments(contracts, payments, error)) {
+    if (!readRecords(contracts, deleted, payments, error) || !validPayments(contracts, payments, error)) {
         return true;
     }
     return hasLink(contracts, type, ref);
 }
 
-string ContractService::makeNextId(const Vector<ContractRecord>& records, string type) {
+string ContractService::classContractId(const string& classId) {
+    uint64_t number;
+    if (!parsePositiveId(classId, "LH", number)) return {};
+    return "CTC" + to_string(number);
+}
+
+static string nextContractId(const Vector<ContractRecord>& records, const Vector<ContractRecord>& deleted,
+                             string type) {
+    if (type == "CLASS") return {};
     string prefix = prefixFor(type);
     uint64_t maxNumber = 0, number;
-    for (auto& record : records) {
-        if (parsePositiveId(record.id, prefix, number) && number > maxNumber) {
-            maxNumber = number;
+    for (auto* list : {&records, &deleted}) {
+        for (auto& record : *list) {
+            if (parsePositiveId(record.id, prefix, number) && number > maxNumber) {
+                maxNumber = number;
+            }
         }
     }
     return prefix + to_string(maxNumber + 1);
+}
+
+string ContractService::nextId(string type) const {
+    return nextContractId(contracts_, deletedContracts_, type);
+}
+
+string ContractService::makeNextId(const Vector<ContractRecord>& records, string type) {
+    // Lời gọi tĩnh chỉ nhận danh sách đang dùng nên cần đọc thêm các mã đã lưu trữ.
+    Vector<ContractRecord> saved, deleted;
+    Vector<PaymentRecord> payments;
+    string error;
+    if (!readRecords(saved, deleted, payments, error) || !validPayments(saved, payments, error)) {
+        return {};
+    }
+    return nextContractId(records, deleted, type);
 }
 
 string ContractService::makeNextPaymentId(const Vector<PaymentRecord>& records) {
@@ -338,7 +454,8 @@ string ContractService::makeNextPaymentId(const Vector<PaymentRecord>& records) 
     return "PAY" + to_string(maxNumber + 1);
 }
 
-bool ContractService::validRecord(ContractRecord& record, string replacing, string& error) {
+bool ContractService::validRecord(ContractRecord& record, string replacing, string& error, bool restoring,
+                                  TutoringClass* lockedClass) {
     if (!loadOk_) {
         error = "Dữ liệu hợp đồng chưa được đọc an toàn.";
         return false;
@@ -354,6 +471,10 @@ bool ContractService::validRecord(ContractRecord& record, string replacing, stri
         error = "Mã hợp đồng không đúng loại.";
         return false;
     }
+    if (record.type == "CLASS" && record.id != classContractId(record.referenceId)) {
+        error = "Số hợp đồng phải trùng với số lớp " + record.referenceId + ".";
+        return false;
+    }
     auto* old = find(record.id);
     if (!replacing.empty() && replacing != record.id) {
         error = "Không được đổi mã hợp đồng.";
@@ -361,6 +482,10 @@ bool ContractService::validRecord(ContractRecord& record, string replacing, stri
     }
     if (replacing.empty() && old) {
         error = "Mã hợp đồng đã tồn tại.";
+        return false;
+    }
+    if (!restoring && findContract(deletedContracts_, record.id)) {
+        error = "Mã hợp đồng này đã được sử dụng trong dữ liệu cũ.";
         return false;
     }
     if (!replacing.empty() && !old) {
@@ -371,16 +496,29 @@ bool ContractService::validRecord(ContractRecord& record, string replacing, stri
         error = "Không thể đổi đối tượng liên kết. Hãy lập hợp đồng mới.";
         return false;
     }
-    if (old && !old->active) {
-        error = "Hợp đồng đã hủy không thể sửa hoặc kích hoạt lại.";
+    if (old && !old->active && !restoring) {
+        error = "Không thể chỉnh sửa hợp đồng đã hủy.";
         return false;
     }
-    if (!record.active) {
-        error = "Hãy dùng chức năng Hủy hiệu lực để hủy hợp đồng.";
+    if (record.canceledWithClass && (record.active || record.type != "CLASS")) {
+        error = "Trạng thái hủy theo lớp không hợp lệ.";
         return false;
     }
-    if (!referenceExists(record)) {
-        error = "Không tìm thấy lớp, học sinh hoặc gia sư liên quan.";
+    if (lockedClass) {
+        // Hồ sơ cũ của một lớp đã khóa có thể không còn trong danh sách đang dùng.
+        if (record.type != "CLASS" || record.active || record.referenceId != lockedClass->getClassID()) {
+            error = "Hợp đồng không khớp với lớp đã khóa.";
+            return false;
+        }
+    } else if (!record.active && !restoring) {
+        error = record.type == "CLASS"
+            ? "Hợp đồng tự ngừng hiệu lực khi bạn khóa lớp trong mục Lớp học."
+            : "Không thể thay đổi hiệu lực khi chỉnh sửa hợp đồng.";
+        return false;
+    }
+    if (!lockedClass && !referenceExists(record)) {
+        error = restoring ? "Cần có hồ sơ và lớp liên quan trước khi khôi phục hợp đồng."
+                          : "Không tìm thấy lớp, học sinh hoặc gia sư liên quan.";
         return false;
     }
 
@@ -392,7 +530,7 @@ bool ContractService::validRecord(ContractRecord& record, string replacing, stri
         return false;
     }
     if (record.type == "CLASS") {
-        auto* lesson = findClass(record.referenceId);
+        auto* lesson = lockedClass ? lockedClass : findClass(record.referenceId);
         if (dateChanged && issued < Validator::dateNumber(lesson->getCreatedAt())) {
             error = "Ngày lập hợp đồng không được trước ngày tạo lớp " + lesson->getCreatedAt() + ".";
             return false;
@@ -415,7 +553,7 @@ bool ContractService::validRecord(ContractRecord& record, string replacing, stri
         return false;
     }
     for (auto& payment : payments_) {
-        if (payment.contractId == record.id &&
+        if (!payment.isVoided() && payment.contractId == record.id &&
             Validator::dateNumber(payment.paidDate) < issued) {
             error = "Ngày lập sau một khoản thanh toán đã ghi nhận.";
             return false;
@@ -424,32 +562,240 @@ bool ContractService::validRecord(ContractRecord& record, string replacing, stri
     return true;
 }
 
-bool ContractService::persist(string& error) {
+const ContractRecord* ContractService::forClass(const string& classId, bool includeTrash) const {
+    for (const auto& contract : contracts_) {
+        if (contract.type == "CLASS" && contract.referenceId == classId) return &contract;
+    }
+    if (includeTrash) {
+        for (const auto& contract : deletedContracts_) {
+            if (contract.type == "CLASS" && contract.referenceId == classId) return &contract;
+        }
+    }
+    return nullptr;
+}
+
+// Dữ liệu cũ cấp số hợp đồng độc lập. Đổi trên bản sao để có thể hoàn tác cả sổ thu.
+bool ContractService::alignClassContractIds(bool& changed, string& error) {
+    changed = false;
+    if (!loadOk_) {
+        error = "Không đọc được dữ liệu hợp đồng. Hãy kiểm tra contracts.txt.";
+        return false;
+    }
+    map<string, string> renames;
+    set<string> targets;
+    for (auto* records : {&contracts_, &deletedContracts_}) {
+        for (auto& record : *records) {
+            if (record.type != "CLASS") continue;
+            const string target = classContractId(record.referenceId);
+            if (target.empty()) {
+                error = "Mã lớp không hợp lệ trong hợp đồng " + record.id + ".";
+                return false;
+            }
+            if (!targets.insert(target).second) {
+                error = "Nhiều hợp đồng cùng mang số " + target +
+                        " sau khi đồng bộ. Hãy kiểm tra cả hợp đồng đã lưu trữ.";
+                return false;
+            }
+            if (record.id != target) {
+                renames.emplace(record.id, target);
+                record.id = target;
+            }
+        }
+    }
+    if (renames.empty()) return true;
+    // Tra đúng một lần theo mã ban đầu, kể cả khi hai hợp đồng đổi chỗ cho nhau.
+    for (auto& payment : payments_) {
+        auto it = renames.find(payment.contractId);
+        if (it != renames.end()) payment.contractId = it->second;
+    }
+    changed = true;
+    return validPayments(contracts_, payments_, error);
+}
+
+ContractRecord* ContractService::attachClassContract(const string& classId, string& error,
+                                                      TutoringClass* lockedClass) {
+    auto* lesson = lockedClass ? lockedClass : findClass(classId);
+    if (!loadOk_ || !lesson) {
+        error = "Không thể kiểm tra dữ liệu hợp đồng của lớp " + classId + ".";
+        return nullptr;
+    }
+    for (auto& record : contracts_) {
+        if (record.type != "CLASS" || record.referenceId != classId) continue;
+        syncClassStatus(record, lockedClass == nullptr);
+        if (!validRecord(record, record.id, error, true, lockedClass)) return nullptr;
+        return &record;
+    }
+
+    // Các phiên bản trước cho phép xóa riêng hợp đồng lớp chưa có khoản thu.
+    size_t archived = deletedContracts_.size();
+    for (size_t i = 0; i < deletedContracts_.size(); ++i) {
+        const auto& record = deletedContracts_[i];
+        if (record.type != "CLASS" || record.referenceId != classId) continue;
+        if (archived != deletedContracts_.size()) {
+            error = "Có nhiều hợp đồng cũ của lớp " + classId + ". Cần kiểm tra lại mã hợp đồng.";
+            return nullptr;
+        }
+        archived = i;
+    }
+    const bool fromTrash = archived < deletedContracts_.size();
+    ContractRecord record;
+    if (fromTrash) {
+        record = deletedContracts_[archived];
+    } else {
+        record.id = classContractId(classId);
+        record.type = "CLASS";
+        record.referenceId = classId;
+        record.issuedDate = lesson->getCreatedAt();
+        record.hourlyRate = TextUtils::toLongLong(lesson->getRatePerHour(), -1);
+        // Phí kết nối do quản trị viên nhập, độc lập với học phí theo giờ.
+        record.commission = 0;
+    }
+    syncClassStatus(record, lockedClass == nullptr);
+    if (!validRecord(record, "", error, fromTrash, lockedClass)) return nullptr;
+    if (fromTrash) deletedContracts_.erase(archived);
+    contracts_.push_back(move(record));
+    return &contracts_[contracts_.size() - 1];
+}
+
+// Đổi mã trước khi bổ sung lớp thiếu hợp đồng để giải phóng các số đang bị dùng nhầm.
+bool ContractService::ensureClassContracts(string& error) {
+    ContractService draft(*this);
+    bool changed;
+    if (!draft.alignClassContractIds(changed, error)) return false;
+    auto locked = FileManager::lockedClasses();
+    if (!FileManager::storageError().empty() || !FileManager::recoveryError().empty()) {
+        error = "Không thể đọc đầy đủ dữ liệu lớp để đồng bộ hợp đồng.";
+        return false;
+    }
+    for (auto* lesson : classes_) {
+        const string id = lesson->getClassID();
+        const auto* saved = draft.forClass(id);
+        if (saved && saved->active) continue;
+        if (!draft.attachClassContract(id, error)) return false;
+        changed = true;
+    }
+    // Lớp khóa vẫn có hợp đồng để tra cứu phí và phiếu thu, kể cả khi phiên bản cũ
+    // đã xóa riêng hợp đồng hoặc chưa tạo hợp đồng cho lớp này.
+    for (auto& lesson : locked) {
+        const string id = lesson.getClassID();
+        if (findClass(id)) {
+            error = "Lớp " + id + " có trong cả danh sách đang dùng và danh sách đã khóa.";
+            return false;
+        }
+        const auto* saved = draft.forClass(id);
+        if (saved && !saved->active) continue;
+        if (!draft.attachClassContract(id, error, &lesson)) return false;
+        changed = true;
+    }
+    if (!changed && !needsClassSync_) return checkCurrent(error);
+    if (!draft.persist(error)) return false;
+    contracts_ = move(draft.contracts_);
+    deletedContracts_ = move(draft.deletedContracts_);
+    payments_ = move(draft.payments_);
+    loadedContent_ = move(draft.loadedContent_);
+    needsClassSync_ = false;
+    return true;
+}
+
+bool ContractService::prepareClassContract(const string& classId, bool restoring,
+                                           optional<string>& content, string& error) const {
+    content.reset();
+    if (!checkCurrent(error)) return false;
+    if (!restoring && forClass(classId, true)) {
+        error = "Mã lớp " + classId + " đã gắn với một hợp đồng.";
+        return false;
+    }
+    ContractService draft(*this);
+    bool renumbered;
+    if (!draft.alignClassContractIds(renumbered, error)) return false;
+    if (!draft.attachClassContract(classId, error)) return false;
+    content = draft.serialize();
+    return true;
+}
+
+bool ContractService::prepareClassCancellation(const string& classId, optional<string>& content,
+                                                string& error) const {
+    content.reset();
+    if (!checkCurrent(error)) return false;
+    ContractService draft(*this);
+    bool renumbered;
+    if (!draft.alignClassContractIds(renumbered, error)) return false;
+    auto* contract = draft.attachClassContract(classId, error);
+    if (!contract) return false;
+    syncClassStatus(*contract, false);
+    content = draft.serialize();
+    return true;
+}
+
+string ContractService::serialize() const {
+    ostringstream out;
+    out << "# TutorFlow contracts and payment history v2\n";
+    auto writeContract = [&](const ContractRecord& contract) {
+        out << "C|" << contract.id << '|' << contract.type << '|' << contract.referenceId << '|'
+            << contract.issuedDate << '|' << contract.hourlyRate << '|' << contract.commission << '|'
+            << (contract.active ? 1 : 0) << '|' << TextUtils::cleanField(contract.notes);
+        if (contract.type == "CLASS" && !contract.active)
+            out << (contract.canceledWithClass ? "|CLASS" : "|MANUAL");
+        out << '\n';
+    };
+    for (auto& contract : contracts_) {
+        writeContract(contract);
+    }
+    for (auto& contract : deletedContracts_) {
+        out << Trash::prefix;
+        writeContract(contract);
+    }
+    for (auto& payment : payments_) {
+        out << "P|" << payment.id << '|' << payment.contractId << '|' << payment.paidDate << '|'
+            << payment.amount << '|' << TextUtils::cleanField(payment.notes);
+        if (payment.isVoided())
+            out << "|VOID|" << payment.voidedDate << '|' << TextUtils::cleanField(payment.voidReason);
+        out << '\n';
+    }
+    return out.str();
+}
+
+bool ContractService::checkCurrent(string& error) const {
     if (!loadOk_) {
         error = "Không thể lưu: dữ liệu hợp đồng chưa được đọc đúng.";
         return false;
     }
-    ostringstream out;
-    out << "# TutorFlow contracts and payment history v1\n";
-    for (auto& contract : contracts_) {
-        out << "C|" << contract.id << '|' << contract.type << '|' << contract.referenceId << '|'
-            << contract.issuedDate << '|' << contract.hourlyRate << '|' << contract.commission << '|'
-            << (contract.active ? 1 : 0) << '|' << TextUtils::cleanField(contract.notes) << '\n';
-    }
-    for (auto& payment : payments_) {
-        out << "P|" << payment.id << '|' << payment.contractId << '|' << payment.paidDate << '|'
-            << payment.amount << '|' << TextUtils::cleanField(payment.notes) << '\n';
-    }
-    if (!FileManager::saveTextFile("contracts.txt", out.str())) {
-        error = "Không thể ghi tệp hợp đồng. Đã hoàn tác các thay đổi.";
+    // Một lần tạo, khóa hoặc mở khóa lớp có thể đã ghi hợp đồng qua ClassService.
+    string current;
+    if (!readLedgerText(current, error)) return false;
+    if (current != loadedContent_) {
+        error = "Dữ liệu hợp đồng đã thay đổi. Hãy tải lại danh sách trước khi ghi.";
         return false;
     }
     return true;
 }
 
+bool ContractService::persist(string& error) {
+    if (!checkCurrent(error)) return false;
+    for (const auto& contract : contracts_) {
+        if (contract.active && !referenceExists(contract)) {
+            error = "Hồ sơ hoặc lớp đã thay đổi. Hãy tải lại danh sách hợp đồng trước khi ghi.";
+            return false;
+        }
+    }
+    string content = serialize();
+    if (!FileManager::saveTextFile("contracts.txt", content)) {
+        error = FileManager::storageError();
+        if (error.empty()) error = "Không thể ghi tệp hợp đồng. Đã hoàn tác các thay đổi.";
+        return false;
+    }
+    loadedContent_ = move(content);
+    needsClassSync_ = false;
+    return true;
+}
+
 bool ContractService::create(ContractRecord record, string& error) {
     if (record.id.empty()) {
-        record.id = makeNextId(contracts_, record.type);
+        record.id = record.type == "CLASS" ? classContractId(record.referenceId) : nextId(record.type);
+    }
+    if (record.type == "CLASS" && !forClass(record.referenceId) && forClass(record.referenceId, true)) {
+        error = "Lớp này đã có hợp đồng cũ. Hãy đồng bộ hợp đồng trước khi tiếp tục.";
+        return false;
     }
     if (!validRecord(record, "", error)) {
         return false;
@@ -483,29 +829,57 @@ bool ContractService::update(string id, ContractRecord record, string& error) {
     return false;
 }
 
+bool ContractService::moveContract(Vector<ContractRecord>& from, size_t index,
+                                   Vector<ContractRecord>& to, string& error) {
+    Vector<ContractRecord> originalOrder = from;
+    to.push_back(from[index]);
+    from.erase(index);
+    if (!persist(error)) {
+        to.pop_back();
+        from = originalOrder;
+        return false;
+    }
+    return true;
+}
+
 bool ContractService::remove(string id, string& error) {
     if (!loadOk_) {
         error = "Không thể xóa khi dữ liệu bị lỗi.";
         return false;
     }
-    for (auto& payment : payments_) {
-        if (payment.contractId == id) {
-            error = "Hợp đồng đã có thanh toán. Hãy hủy hợp đồng để giữ lịch sử, không được xóa.";
-            return false;
-        }
+    if (hasPaymentHistory(id)) {
+        error = "Hợp đồng có lịch sử phiếu thu nên phải được giữ lại để đối chiếu.";
+        return false;
     }
     for (size_t i = 0; i < contracts_.size(); ++i) {
         if (contracts_[i].id == id) {
-            Vector<ContractRecord> originalOrder = contracts_;
-            contracts_.erase(i);
-            if (!persist(error)) {
-                contracts_ = originalOrder;
+            if (contracts_[i].type == "CLASS") {
+                error = "Hợp đồng gắn với lớp học và tự ngừng hiệu lực khi bạn khóa lớp.";
                 return false;
             }
-            return true;
+            return moveContract(contracts_, i, deletedContracts_, error);
         }
     }
     error = "Không tìm thấy hợp đồng.";
+    return false;
+}
+
+bool ContractService::restore(string id, string& error) {
+    if (!loadOk_) {
+        error = "Không thể khôi phục khi dữ liệu hợp đồng bị lỗi.";
+        return false;
+    }
+    for (size_t i = 0; i < deletedContracts_.size(); ++i) {
+        auto& record = deletedContracts_[i];
+        if (record.id != id) continue;
+        if (record.type == "CLASS") {
+            error = "Hợp đồng lớp học được khôi phục cùng lớp.";
+            return false;
+        }
+        if (!validRecord(record, "", error, true)) return false;
+        return moveContract(deletedContracts_, i, contracts_, error);
+    }
+    error = "Không tìm thấy hợp đồng đã lưu trữ.";
     return false;
 }
 
@@ -516,6 +890,10 @@ bool ContractService::cancel(string id, string& error) {
         return false;
     }
 
+    if (contract->type == "CLASS") {
+        error = "Hãy khóa lớp để hủy hợp đồng tương ứng.";
+        return false;
+    }
     // Hủy hiệu lực chỉ ngừng thu thêm. Các khoản đã thu vẫn tính vào doanh thu.
     contract->active = false;
     if (!persist(error)) {
@@ -528,6 +906,10 @@ bool ContractService::cancel(string id, string& error) {
 bool ContractService::addPayment(PaymentRecord payment, string& error) {
     if (!loadOk_) {
         error = "Không thể thanh toán khi dữ liệu bị lỗi.";
+        return false;
+    }
+    if (payment.isVoided() || !payment.voidReason.empty()) {
+        error = "Phiếu thu mới không thể có thông tin hủy.";
         return false;
     }
     auto* record = find(payment.contractId);
@@ -568,10 +950,49 @@ bool ContractService::addPayment(PaymentRecord payment, string& error) {
     return true;
 }
 
+bool ContractService::voidPayment(string paymentId, string reason, string& error) {
+    reason = TextUtils::trim(TextUtils::cleanField(reason));
+    if (reason.empty()) {
+        error = "Hãy nhập lý do hủy phiếu thu.";
+        return false;
+    }
+    for (auto& payment : payments_) {
+        if (payment.id != paymentId) continue;
+        if (payment.isVoided()) {
+            error = "Phiếu thu này đã bị hủy.";
+            return false;
+        }
+        auto now = time(nullptr);
+        auto* today = localtime(&now);
+        char date[11]{};
+        if (!today || !strftime(date, sizeof date, "%d/%m/%Y", today) ||
+            Validator::compareDates(date, payment.paidDate) < 0) {
+            error = "Ngày hủy không được trước ngày thu. Hãy kiểm tra ngày trên máy.";
+            return false;
+        }
+        // Giữ nguyên chứng từ và liên kết kể cả khi hợp đồng đã hủy hiệu lực.
+        payment.voidedDate = date;
+        payment.voidReason = reason;
+        if (persist(error)) return true;
+        payment.voidedDate.clear();
+        payment.voidReason.clear();
+        return false;
+    }
+    error = "Không tìm thấy phiếu thu.";
+    return false;
+}
+
+bool ContractService::hasPaymentHistory(const string& contractId) const {
+    for (const auto& payment : payments_) {
+        if (payment.contractId == contractId) return true;
+    }
+    return false;
+}
+
 int64_t ContractService::totalPaid(string id) {
     int64_t result = 0;
     for (auto& payment : payments_) {
-        if (payment.contractId == id) {
+        if (!payment.isVoided() && payment.contractId == id) {
             result += payment.amount;
         }
     }
@@ -589,7 +1010,7 @@ int64_t ContractService::outstanding(string id) {
 int64_t ContractService::totalRevenue() {
     int64_t result = 0;
     for (auto& payment : payments_) {
-        result += payment.amount;
+        if (!payment.isVoided()) result += payment.amount;
     }
     return result;
 }
@@ -597,7 +1018,7 @@ int64_t ContractService::totalRevenue() {
 int64_t ContractService::revenueByMonth(int year, int month) {
     int64_t result = 0;
     for (auto& payment : payments_) {
-        if (dateYear(payment.paidDate) == year && dateMonth(payment.paidDate) == month) {
+        if (!payment.isVoided() && dateYear(payment.paidDate) == year && dateMonth(payment.paidDate) == month) {
             result += payment.amount;
         }
     }

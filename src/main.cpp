@@ -1,6 +1,9 @@
 #include "ui/LoginWindow.h"
 
 #include <QApplication>
+#include <QComboBox>
+#include <QAbstractSpinBox>
+#include <QEvent>
 #include <QFile>
 #include <QTextStream>
 #include <QLockFile>
@@ -9,8 +12,27 @@
 #include <QCoreApplication>
 #include <QStringList>
 
+namespace {
+// Chặn cả chú thích do Qt tự tạo cho điều khiển và nội dung bị cắt.
+class ToolTipFilter final : public QObject {
+    bool eventFilter(QObject* target, QEvent* event) override {
+        // Cuộn trang không được âm thầm thay đổi khối, ngày sinh, giờ hay số tiền.
+        if (event->type() == QEvent::Wheel &&
+            (qobject_cast<QComboBox*>(target) || qobject_cast<QAbstractSpinBox*>(target))) {
+            event->ignore();
+            return true;
+        }
+        if (event->type() != QEvent::ToolTip) return false;
+        event->accept();
+        return true;
+    }
+};
+} // namespace
+
 int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
+    ToolTipFilter toolTipFilter;
+    app.installEventFilter(&toolTipFilter);
     QCoreApplication::setOrganizationName("TutorFlow");
     QCoreApplication::setApplicationName("TutorFlowPBL2");
 
@@ -49,7 +71,6 @@ int main(int argc, char* argv[]) {
     }
 
     LoginWindow loginWindow;
-    loginWindow.resize(1100, 694);
     loginWindow.show();
 
     return app.exec();

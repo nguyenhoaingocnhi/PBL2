@@ -7,6 +7,7 @@
 #include <QPainter>
 #include <QPushButton>
 #include <QResizeEvent>
+#include <QScreen>
 #include <QSettings>
 #include <QStyle>
 
@@ -46,8 +47,10 @@ QPixmap lockIcon() {
 
 LoginWindow::LoginWindow(QWidget* parent) : QWidget(parent) {
     setWindowTitle("TutorFlow | Đăng nhập");
-    setMinimumSize(800, 505);
-    resize(designWidth, designHeight);
+    const auto available = screen()->availableGeometry().size() - QSize(32, 64);
+    const QSize design(designWidth, designHeight);
+    setMinimumSize(QSize(800, 505).boundedTo(available));
+    resize(design.scaled(design.boundedTo(available), Qt::KeepAspectRatio));
 
     background.load(":/login/login_bg.png");
     addIcon(lucidePixmap("graduation-cap", "#FFFFFF", 36), {108, 64, 36, 36});
@@ -81,9 +84,9 @@ LoginWindow::LoginWindow(QWidget* parent) : QWidget(parent) {
     eyeButton = new QToolButton(this);
     eyeButton->setAutoRaise(true);
     eyeButton->setCursor(Qt::PointingHandCursor);
-    eyeButton->setFocusPolicy(Qt::NoFocus);
+    eyeButton->setFocusPolicy(Qt::StrongFocus);
     eyeButton->setStyleSheet("QToolButton { border:none; background:transparent; border-radius:6px; }"
-                             "QToolButton:hover { background:#E9F1FF; }");
+                             "QToolButton:hover, QToolButton:focus { background:#E9F1FF; }");
     addSlot(eyeButton, {950, 383, 39, 39});
     updateEyeButton();
     connect(eyeButton, &QToolButton::clicked, this, &LoginWindow::togglePasswordVisibility);
@@ -91,7 +94,7 @@ LoginWindow::LoginWindow(QWidget* parent) : QWidget(parent) {
     rememberCheck = new RememberCheckBox(this);
     rememberCheck->setObjectName("rememberAccount");
     rememberCheck->setText("Ghi nhớ tài khoản");
-    rememberCheck->setToolTip("Chỉ lưu tên đăng nhập trên máy này.");
+    rememberCheck->setAccessibleDescription("Chỉ lưu tên đăng nhập trên máy này.");
     rememberCheck->setFocusPolicy(Qt::StrongFocus);
     rememberCheck->setCursor(Qt::PointingHandCursor);
     addSlot(rememberCheck, {609, 451, 388, 38}, 15);
@@ -116,7 +119,8 @@ LoginWindow::LoginWindow(QWidget* parent) : QWidget(parent) {
     generalError->setWordWrap(true);
 
     setTabOrder(usernameEdit, passwordEdit);
-    setTabOrder(passwordEdit, rememberCheck);
+    setTabOrder(passwordEdit, eyeButton);
+    setTabOrder(eyeButton, rememberCheck);
     setTabOrder(rememberCheck, login);
     connect(login, &QPushButton::clicked, this, &LoginWindow::onLoginClicked);
     connect(passwordEdit, &QLineEdit::returnPressed, this, &LoginWindow::onLoginClicked);
@@ -233,7 +237,6 @@ void LoginWindow::paintEvent(QPaintEvent*) {
 void LoginWindow::updateEyeButton() {
     bool hidden = passwordEdit->echoMode() == QLineEdit::Password;
     QString action = hidden ? "Hiện mật khẩu" : "Ẩn mật khẩu";
-    eyeButton->setToolTip(action);
     eyeButton->setAccessibleName(action);
     auto eye = lucidePixmap("eye", "#595BDB", 24);
     if (!hidden) {
@@ -263,6 +266,7 @@ void LoginWindow::setError(QLineEdit* field, QLabel* label, QString message) {
 }
 
 void LoginWindow::onLoginClicked() {
+    if (!isEnabled()) return;
     QString username = usernameEdit->text().trimmed();
     QString password = passwordEdit->text();
     setError(usernameEdit, usernameError, username.isEmpty() ? "Vui lòng nhập tài khoản." : "");
@@ -281,9 +285,10 @@ void LoginWindow::onLoginClicked() {
         QSettings settings;
         settings.setValue("login/username", username);
     }
+    setEnabled(false);
+    passwordEdit->clear();
     auto* mainWindow = new MainWindow(nullptr, username);
     mainWindow->setAttribute(Qt::WA_DeleteOnClose);
-    passwordEdit->clear();
     mainWindow->show();
     close();
 }

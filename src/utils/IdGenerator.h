@@ -18,7 +18,7 @@ inline string next(string prefix, const Vector<string>& existingIds, size_t widt
         auto& id = existingIds[i];
         if (id.size() <= prefix.size() || id.compare(0, prefix.size(), prefix) != 0) continue;
         string digits = id.substr(prefix.size());
-        bool allDigits = !digits.empty() && digits.size() <= 9;
+        bool allDigits = !digits.empty() && digits.size() <= 18;
         for (char c : digits) {
             if (!isdigit(static_cast<unsigned char>(c))) {
                 allDigits = false;

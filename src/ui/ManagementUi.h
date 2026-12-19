@@ -22,6 +22,18 @@ inline const QString TEXT_MUTED = "#60728D";
 inline const QString TEXT_SUBTLE = "#485E7B";
 inline const QString BLUE = "#2959DA";
 
+// Dùng chung tên trạng thái trên danh sách quản lý và biểu đồ thống kê.
+inline const QString STUDENT_MATCHED = "Đã ghép đủ";
+inline const QString STUDENT_NEEDS_TUTOR = "Cần ghép";
+inline const QString TUTOR_READY = "Sẵn sàng";
+inline const QString TUTOR_UNAVAILABLE = "Chưa sẵn sàng";
+inline const QString TUTOR_LOCKED = "Đã khóa";
+inline const QString STUDENT_LOCKED = "Đã khóa";
+inline const QString CLASS_LOCKED = "Đã khóa";
+inline const QString CONTRACT_ACTIVE = "Có hiệu lực";
+inline const QString CONTRACT_CANCELLED = "Đã hủy";
+
+QPushButton* profileLockButton(QWidget* parent, bool locked, QString objectName, QString description);
 QLabel* lineIcon(QString name, QColor color, int size = 20);
 QLabel* pageIcon(QString name);
 QPixmap lucidePixmap(QString name, QColor color, int size = 18);
@@ -40,7 +52,8 @@ QFrame* createSearchPanel(QVector<QPair<QString, QWidget*>> fields,
 void suggest(QLineEdit* field, QStringList entries);
 QLineEdit* searchField(QString placeholder);
 void syncIdFilter(QComboBox* box, QStringList ids);
-QString classSubject(TutoringClass& lesson);
+QString classGrade(TutoringClass& lesson);
+QString classSubjects(TutoringClass& lesson);
 bool matchesSearch(QString value, QString query);
 QVector<QPushButton*> statusTabs(QHBoxLayout* row, QComboBox* combo, QStringList names);
 void setTabCounts(QVector<QPushButton*> tabs, QVector<int> counts);

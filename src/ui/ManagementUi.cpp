@@ -1,4 +1,5 @@
 #include "ManagementUi.h"
+#include "UiFeedback.h"
 #include "TextUtils.h"
 #include "GradeUtils.h"
 #include "TutoringClass.h"
@@ -8,14 +9,48 @@
 #include <QStringListModel>
 #include <QGraphicsDropShadowEffect>
 #include <QGridLayout>
+#include <QTimer>
 #include <QHeaderView>
 #include <QMap>
 #include <QPainter>
 #include <QResizeEvent>
+#include <QRegularExpression>
 
 using namespace std;
 
 namespace ManagementUi {
+static QIcon lockActionIcon(bool unlocking, QColor color) {
+    QPixmap icon(48, 48);
+    icon.fill(Qt::transparent);
+    QPainter painter(&icon);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.scale(2, 2);
+    painter.setPen(QPen(color, 2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter.drawRoundedRect(QRectF(4, 10, 16, 11), 2, 2);
+    const int left = unlocking ? 14 : 8;
+    painter.drawLine(left, 10, left, 7);
+    painter.drawArc(QRectF(left, 3, 8, 8), 0, 180 * 16);
+    if (!unlocking) painter.drawLine(16, 7, 16, 10);
+    painter.drawLine(12, 15, 12, 17);
+    return QIcon(icon);
+}
+
+QPushButton* profileLockButton(QWidget* parent, bool locked, QString objectName, QString description) {
+    auto* lockButton = new QPushButton(parent);
+    lockButton->setObjectName(objectName);
+    const QString action = locked ? "Mở khóa" : "Khóa";
+    UiFeedback::describeAction(lockButton, action + description);
+    QColor color(locked ? "#047659" : "#9A4706");
+    lockButton->setIcon(lockActionIcon(locked, color));
+    lockButton->setIconSize(QSize(18, 18));
+    lockButton->setFixedSize(32, 32);
+    lockButton->setStyleSheet(QString(
+        "QPushButton{background:%1;border:none;border-radius:16px;}"
+        "QPushButton:hover{background:%3;} QPushButton:focus{border:1px solid %2;}")
+        .arg(locked ? "#E0F8EF" : "#FFF2DC", color.name(), locked ? "#BBF0DE" : "#FFE4B5"));
+    return lockButton;
+}
+
 QPixmap lucidePixmap(QString name, QColor color, int size) {
     QPixmap source(QString(":/lucide/%1.png").arg(name));
     if (source.isNull()) return {};
@@ -60,9 +95,9 @@ QLabel* pageIcon(QString name) {
 QLabel* label(QString text, int size, bool bold,
               QString color) {
     auto* l = new QLabel(text);
+    l->setTextFormat(Qt::PlainText);
     l->setStyleSheet(QString("background:transparent;border:none;color:%1;font-size:%2px;%3")
                      .arg(color).arg(size).arg(bold ? "font-weight:700;" : "font-weight:400;"));
-    l->setToolTip(text);
     return l;
 }
 
@@ -163,23 +198,6 @@ void fitColumns(QTableWidget* t) {
     t->resizeColumnsToContents();
     for (int c = 0; c < t->columnCount(); ++c) {
         t->setColumnWidth(c, qBound(90, t->columnWidth(c) + 24, 420));
-        if (auto* header = t->horizontalHeaderItem(c))
-            header->setToolTip(header->text());
-    }
-    // Data is not truncated irretrievably: hovering shows the complete value.
-    for (int r = 0; r < t->rowCount(); ++r) {
-        for (int c = 0; c < t->columnCount(); ++c) {
-            if (auto* item = t->item(r, c)) item->setToolTip(item->text());
-            if (auto* widget = t->cellWidget(r, c)) {
-                if (auto* direct = qobject_cast<QLabel*>(widget)) {
-                    if (direct->toolTip().isEmpty()) direct->setToolTip(direct->text());
-                }
-                auto labels = widget->findChildren<QLabel*>();
-                for (auto* valueLabel : labels)
-                    if (!valueLabel->text().isEmpty() && valueLabel->toolTip().isEmpty())
-                        valueLabel->setToolTip(widget->toolTip().isEmpty() ? valueLabel->text() : widget->toolTip());
-            }
-        }
     }
     auto& hooks = pagerHooks();
     auto it = hooks.find(t);
@@ -229,6 +247,26 @@ class PagerBar : public QWidget {
     QLabel* totalLabel = nullptr;
     QComboBox* sizeCombo = nullptr;
     QHBoxLayout* pagesLayout = nullptr;
+    QTimer* fitRows = nullptr;
+
+    // Sau khi chia cột, dành đủ chiều cao cho tên, môn và lịch xuống dòng ở trang hiện tại.
+    void fitVisibleRows() {
+        const int start = page * pageSize;
+        const int stop = min(start + pageSize, table->rowCount());
+        for (int i = start; i < stop; ++i) {
+            int height = table->verticalHeader()->defaultSectionSize();
+            for (int col = 0; col < table->columnCount(); ++col) {
+                if (table->isColumnHidden(col)) continue;
+                auto* cell = table->cellWidget(i, col);
+                if (!cell || !cell->hasHeightForWidth()) continue;
+                // styleTable đặt đệm 6 px mỗi bên ô, phần này không dùng để vẽ chữ.
+                const int width = max(1, table->columnWidth(col) - 12);
+                height = max(height, cell->heightForWidth(width) + 10);
+            }
+            if (height != table->rowHeight(i)) table->setRowHeight(i, height);
+        }
+    }
+
 public:
     PagerBar(QTableWidget* t, QString nounText, QWidget* parent)
         : QWidget(parent), table(t), noun(nounText) {
@@ -255,11 +293,17 @@ public:
             pageSize = sizeCombo->currentText().toInt();
             page = 0;
             refresh();
+            table->scrollToTop();
         });
+        fitRows = new QTimer(this);
+        fitRows->setSingleShot(true);
+        connect(fitRows, &QTimer::timeout, this, [this] { fitVisibleRows(); });
+        connect(table->horizontalHeader(), &QHeaderView::sectionResized, this, [this] { fitRows->start(0); });
         pagerHooks()[table] = [this]() { refresh(); };
         pagerJumpHooks()[table] = [this](int row) {
             page = row / qMax(1, pageSize);
             refresh();
+            if (row == 0) table->scrollToTop();
         };
     }
     ~PagerBar() override {
@@ -268,6 +312,7 @@ public:
     }
 
     void refresh() {
+        fitRows->start(0);
         int rows = table->rowCount();
         int pages = qMax(1, (rows + pageSize - 1) / pageSize);
         if (page >= pages) page = pages - 1;
@@ -295,6 +340,8 @@ public:
             connect(b, &QPushButton::clicked, this, [this, target]() {
                 page = target;
                 refresh();
+                table->clearSelection();
+                table->scrollToTop();
             });
             pagesLayout->addWidget(b);
         };
@@ -317,9 +364,13 @@ public:
     void layoutFields(int width) {
         int count = int(fields.size());
         if (!count || !actions) return;
-        bool inlineActions = width >= 112 * count + actions->sizeHint().width() + 36;
-        int columns = width >= 112 * count + 24 ? count : (count + 1) / 2;
-        int key = inlineActions ? columns + 1 : columns;
+        const int actionWidth = actions->sizeHint().width() + 12;
+        bool inlineActions = width >= 112 * count + actionWidth + 36;
+        const int fieldWidth = count == 6 ? 104 : 112;
+        int columns = width >= fieldWidth * count + 32 ? count : (count + 1) / 2;
+        // Nếu đủ rộng, đặt hai nút vào cuối hàng thứ hai, tránh một hàng trắng.
+        bool secondRow = 2 * columns > count && columns < count && width >= 112 * (count - columns) + actionWidth + 36;
+        int key = columns * 3 + (inlineActions ? 1 : secondRow ? 2 : 0);
         if (key == lastLayout) return;
         lastLayout = key;
         for (auto* field : fields) grid->removeWidget(field);
@@ -329,6 +380,8 @@ public:
             grid->addWidget(fields[i], i / columns, i % columns);
         }
         if (inlineActions) grid->addWidget(actions, 0, columns, Qt::AlignBottom);
+        else if (secondRow) grid->addWidget(actions, 1, count - columns, 1, 2 * columns - count,
+                                            Qt::AlignRight | Qt::AlignBottom);
         else grid->addWidget(actions, (count + columns - 1) / columns, 0, 1, columns, Qt::AlignRight);
     }
 
@@ -414,12 +467,19 @@ void syncIdFilter(QComboBox* box, QStringList ids) {
     box->blockSignals(blocked);
 }
 
-QString classSubject(TutoringClass& lesson) {
-    auto title = lesson.getSubject();
-    if (!lesson.getGrade().empty() && GradeUtils::fromTitle(title).empty()) {
-        title = lesson.getGrade() + " - " + title;
-    }
-    return QString::fromStdString(title).replace(",", ", ").simplified();
+QString classGrade(TutoringClass& item) {
+    string grade = item.getGrade();
+    if (!GradeUtils::valid(grade)) grade = GradeUtils::fromTitle(item.getSubject());
+    return GradeUtils::valid(grade) ? QString::fromStdString(grade) : QString("—");
+}
+
+// Bỏ khối trong tên lớp cũ, giữ nguyên dấu tiếng Việt và tên từng môn.
+QString classSubjects(TutoringClass& item) {
+    static const QRegularExpression prefix(R"(^[0-9]{1,2}\s*-\s*)");
+    static const QRegularExpression suffix(R"(\s+(?:lớp|lop|khối|khoi)\s+[0-9]{1,2}$)",
+                                           QRegularExpression::CaseInsensitiveOption);
+    auto title = QString::fromStdString(item.getSubject()).normalized(QString::NormalizationForm_C).trimmed();
+    return title.remove(prefix).remove(suffix).replace(",", ", ").simplified();
 }
 
 bool matchesSearch(QString value, QString query) {

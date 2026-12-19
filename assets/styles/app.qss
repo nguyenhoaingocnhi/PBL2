@@ -54,14 +54,6 @@ QLabel {
     background: transparent;
 }
 
-QToolTip {
-    background-color: #14274B;
-    color: #FFFFFF;
-    border: none;
-    border-radius: 6px;
-    padding: 6px 10px;
-}
-
 QMessageBox, QDialog {
     background-color: #F4F7FC;
 }

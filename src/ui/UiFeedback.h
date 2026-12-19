@@ -49,7 +49,6 @@ inline void notify(QWidget* origin, QString message, bool success = true) {
 
 inline void describeAction(QPushButton* button, QString description) {
     if (!button) return;
-    button->setToolTip(description);
     button->setAccessibleName(description);
     button->setCursor(Qt::PointingHandCursor);
 }

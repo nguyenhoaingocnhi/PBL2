@@ -7,6 +7,8 @@
 #include "TutoringClass.h"
 #include "MatchingService.h"
 
+#include <map>
+#include <QDate>
 #include <QMainWindow>
 #include <QMap>
 #include <QStackedWidget>
@@ -33,8 +35,11 @@ public:
 
 private:
     QString adminName;
-    void showDailySchedule();
+    QDate displayedDate;
     void changePassword();
+    bool hasLegacyRecords();
+    void showLegacyRecords();
+    QPushButton* legacyRecordsButton = nullptr;
 
     QStackedWidget* stackedWidget = nullptr;
     QButtonGroup* navGroup = nullptr;
@@ -42,9 +47,12 @@ private:
     Vector<Student*> students;
     Vector<Tutor*> tutors;
     Vector<TutoringClass*> classes;
+    // Các lớp đã khóa chỉ tham gia hiển thị, không chiếm lịch và sĩ số.
+    std::map<string, TutoringClass> lockedClasses;
     // Rebuilt from ClassService after every change. All views use the same snapshot.
-    int openClassCount = 0;
     int fullyMatchedStudents = 0;
+    int lockedStudents = 0;
+    int lockedTutors = 0;
     QMap<QString, QString> tutorRestrictions;
     int receivingTutors() {
         return static_cast<int>(tutors.size()) - static_cast<int>(tutorRestrictions.size());
@@ -68,10 +76,9 @@ private:
     QComboBox* tutorAreaCombo = nullptr;
     QComboBox *tutorExperienceCombo = nullptr, *tutorStatusCombo = nullptr;
 
-    QComboBox* classIdCombo = nullptr;
+    QComboBox *classIdCombo = nullptr, *classStatusCombo = nullptr;
     QLineEdit *classStudentEdit = nullptr, *classTutorEdit = nullptr;
     QLineEdit *classSubjectEdit = nullptr, *classScheduleEdit = nullptr;
-    QComboBox* classStatusCombo = nullptr;
 
     // Dashboard Metric / Status labels
     QLabel* dashTotalStudentsLabel = nullptr;
@@ -81,20 +88,24 @@ private:
     QLabel* dashMatchedStudentsLabel = nullptr;
     QLabel* dashUnmatchedStudentsLabel = nullptr;
     QLabel* dashAvailTutorsLabel = nullptr;
-    QLabel* dashBusyTutorsLabel = nullptr;
+    QLabel* dashLockedTutorsLabel = nullptr;
+    QLabel* dashLockedStudentsLabel = nullptr;
+    QLabel* dashUnavailableTutorsLabel = nullptr;
 
     StatisticsView* statisticsView = nullptr;
 
     // Tutor Page summary tiles
     QLabel* tutorSumTotal = nullptr;
     QLabel* tutorSumAvail = nullptr;
-    QLabel* tutorSumBusy = nullptr;
+    QLabel* tutorSumLocked = nullptr;
+    QLabel* tutorSumUnavailable = nullptr;
+    QWidget* unavailableTutorTile = nullptr;
     QLabel* tutorSumAvgRate = nullptr;
 
     // Class Page summary tiles
     QLabel* classSumTotal = nullptr;
     QLabel* classSumActive = nullptr;
-    QLabel* classSumCompleted = nullptr;
+    QLabel* classSumLocked = nullptr;
 
     // Biểu đồ (kiểu cụ thể nằm trong MainWindow.cpp)
     QWidget* dashChartTutorSubject = nullptr;
@@ -105,6 +116,7 @@ private:
     QLabel* stuSumTotal = nullptr;
     QLabel* stuSumMatched = nullptr;
     QLabel* stuSumUnmatched = nullptr;
+    QLabel* stuSumLocked = nullptr;
     QLabel* stuSumAvgBudget = nullptr;
     // Tab trạng thái
     QVector<QPushButton*> stuTabs, tutorTabs, classTabs;
@@ -166,7 +178,7 @@ private:
     void populateClassTable();
     void populateDashboardRecentTable();
     void setClassRow(QTableWidget* table, int row, TutoringClass& item);
-    QWidget* classRowActions(TutoringClass& item, bool hasTutor);
+    QWidget* classRowActions(TutoringClass& item, bool locked);
     void refreshDashboardMetrics();
     void refreshStatisticsMetrics();
     void refreshTutorSummary();
@@ -189,18 +201,16 @@ private:
     // CRUD Dialog slots
     void onAddStudent();
     void onEditStudent(Student* s);
-    void onDeleteStudent(Student* s);
     void onViewStudent(Student* s);
 
     void onAddTutor();
     void onEditTutor(Tutor* t);
-    void onDeleteTutor(Tutor* t);
     void onViewTutor(Tutor* t);
 
     bool editClassDetails(TutoringClass& candidate, Vector<string> freeSlots,
                           bool creating);
     void onEditClass(TutoringClass* c);
-    void onDeleteClass(TutoringClass* c);
+    void toggleClassLock(string id);
 
 };
 

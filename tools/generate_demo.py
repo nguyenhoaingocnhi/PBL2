@@ -22,13 +22,13 @@ DAYS = ("T2", "T3", "T4", "T5", "T6", "T7", "CN")
 SUBJECTS = ("Tiếng Việt", "Toán", "Tiếng Anh", "Ngữ văn", "Vật lý", "Tin học")
 VI, MATH, EN, LIT, PHYS, IT = range(6)
 RELATED = (MATH, VI, LIT, EN, IT, PHYS)
-# Bốn lớp mỗi khối trong từng nhóm đang mở và hoàn thành.
+# Bốn lớp mỗi khối trong từng nhóm đang mở và đã khóa.
 BY_GRADE = (
     [(VI, VI, MATH, EN)] * 2 + [(VI, MATH, EN, IT)] * 2 + [(VI, VI, MATH, IT)]
     + [(LIT, PHYS, MATH, EN)] + [(LIT, PHYS, MATH, IT)] * 2
     + [(LIT, PHYS, EN, IT)] * 3 + [(LIT, LIT, PHYS, PHYS)]
 )
-# Mỗi cặp là số lớp đã xong và số lớp còn mở, xếp từ tháng 1 đến tháng 12.
+# Mỗi cặp là số lớp đã khóa và số lớp còn mở, xếp từ tháng 1 đến tháng 12.
 MONTHS = [(7, 0), (8, 0), (8, 0), (7, 0), (7, 0), (3, 6),
           (4, 5), (4, 4), (0, 8), (0, 9), (0, 7), (0, 9)]
 
@@ -176,7 +176,7 @@ def make_students(rng, person, teachers):
     return students, opened
 
 
-def completed_classes(rng, students, opened, teachers):
+def historical_classes(rng, students, opened, teachers):
     # Học sinh đã lên khối mới vào tháng 9. Lớp hè chuẩn bị cho khối sắp học.
     prior = requests(rng)
     prior.sort(key=lambda item: item[0] == 12)
@@ -210,7 +210,7 @@ def generate():
     person = people(rng)
     teachers = make_teachers(rng)
     students, opened = make_students(rng, person, teachers)
-    finished = completed_classes(rng, students, opened, teachers)
+    finished = historical_classes(rng, students, opened, teachers)
     rng.shuffle(opened)
     classes, contracts, payments = [], [], []
     finished_on = {item[0]: date.max for item in finished}
@@ -242,19 +242,22 @@ def generate():
             if not is_open:
                 finished_on[sid] = updated
             cid = f"LH{len(classes)+1:03}"
-            classes.append(row(cid, sid, tutor.key, f"{grade} - {subject_names(courses)}", timetable(hours),
-                               day(start), "Đang mở" if is_open else "Hoàn thành", tutor.rate,
-                               day(created), day(updated), grade, "", ""))
+            lesson = row(cid, sid, tutor.key, f"{grade} - {subject_names(courses)}", timetable(hours),
+                         day(start), "Đang mở", tutor.rate, day(created), day(updated), grade, "", "")
+            classes.append(lesson if is_open else "LOCKED|" + lesson)
+            contract = f"CTC{int(cid[2:])}"
             if not state:
-                continue
-            contract = f"CTC{len(contracts)+1}"
-            commission = rng.choice((300000, 400000, 450000, 500000, 550000, 600000))
-            if state == "cancel":
-                note = rng.choice(("Miễn phí kết nối", "Hủy phí lớp học thử", "Miễn phí theo chương trình hỗ trợ"))
+                # Lớp chưa đặt phí vẫn có hợp đồng ngay từ ngày tạo lớp.
+                issued, commission, note = created, 0, ""
             else:
-                note = "Đăng ký lớp hè" if month in (6, 7, 8) else ""
-            contracts.append(row("C", contract, "CLASS", cid, day(issued), tutor.rate, commission,
-                                 int(state != "cancel"), note))
+                commission = rng.choice((300000, 400000, 450000, 500000, 550000, 600000))
+                if state == "cancel":
+                    note = rng.choice(("Miễn phí kết nối", "Hủy phí lớp học thử", "Miễn phí theo chương trình hỗ trợ"))
+                else:
+                    note = "Đăng ký lớp hè" if month in (6, 7, 8) else ""
+            # Phiếu thu trước khi khóa lớp vẫn thuộc doanh thu và giữ nguyên mã hợp đồng.
+            agreement = row("C", contract, "CLASS", cid, day(issued), tutor.rate, commission, int(is_open), note)
+            contracts.append(agreement if is_open else agreement + "|CLASS")
             if state.endswith(("full", "partial")):
                 amount = commission if state.endswith("full") else rng.choice((100000, 150000, 200000))
                 paid = issued + timedelta(days=rng.randint(0, 3))

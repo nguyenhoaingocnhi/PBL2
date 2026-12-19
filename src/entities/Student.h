@@ -18,6 +18,8 @@ struct StudentProfile {
     bool isMatched = false;
     Vector<string> enrolledClasses;
     string area;
+    bool isLocked = false;
+    int gradeYear = 0;  // Năm bắt đầu năm học của khối đã lưu, 0 nếu hồ sơ cũ chưa có mốc.
 };
 
 class Student : public Person {
@@ -33,6 +35,7 @@ public:
     string toString() override;
 
     string getGrade();
+    int getGradeYear() const;
     Vector<string> getNeedSubjects();
     string getAvailableSchedule();
     string getLearningLevel();
@@ -40,10 +43,12 @@ public:
     string getBudgetPerHour();
     string getNotes();
     bool getIsMatched();
+    bool getIsLocked() const;
     Vector<string> getEnrolledClasses();
     string getArea();
 
     void setGrade(string value);
+    void setGradeYear(int value);
     void setNeedSubjects(Vector<string> value);
     void setAvailableSchedule(string value);
     void setLearningLevel(string value);
@@ -51,6 +56,7 @@ public:
     void setBudgetPerHour(string value);
     void setNotes(string value);
     void setIsMatched(bool value);
+    void setIsLocked(bool value);
     void setEnrolledClasses(Vector<string> value);
     void setArea(string value);
 

@@ -43,11 +43,17 @@ string Student::toString() {
         << cleanField(profile_.notes) << '|'
         << (profile_.isMatched ? "true" : "false")
         << "|area=" << cleanField(profile_.area);
+    if (profile_.isLocked) row << "|locked=true";
+    if (profile_.gradeYear != 0) row << "|gradeYear=" << profile_.gradeYear;
     return row.str();
 }
 
 string Student::getGrade() {
     return profile_.grade;
+}
+
+int Student::getGradeYear() const {
+    return profile_.gradeYear;
 }
 
 Vector<string> Student::getNeedSubjects() {
@@ -74,6 +80,14 @@ string Student::getNotes() {
     return profile_.notes;
 }
 
+bool Student::getIsLocked() const {
+    return profile_.isLocked;
+}
+
+void Student::setIsLocked(bool value) {
+    profile_.isLocked = value;
+}
+
 bool Student::getIsMatched() {
     return profile_.isMatched;
 }
@@ -88,6 +102,10 @@ string Student::getArea() {
 
 void Student::setGrade(string value) {
     profile_.grade = value;
+}
+
+void Student::setGradeYear(int value) {
+    profile_.gradeYear = value;
 }
 
 void Student::setNeedSubjects(Vector<string> value) {

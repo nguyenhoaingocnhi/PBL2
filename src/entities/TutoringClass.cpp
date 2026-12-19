@@ -17,7 +17,7 @@ TutoringClass::TutoringClass(string classID, string studentID, string tutorID,
             createdAt, updatedAt, grade, gradeException, tutorConsent} {}
 
 bool TutoringClass::validStatus(string status) {
-    return status == OPEN || status == COMPLETED;
+    return status == OPEN;
 }
 
 string TutoringClass::toString() {
@@ -35,6 +35,7 @@ string TutoringClass::toString() {
         << cleanField(data_.createdAt) << '|'
         << cleanField(data_.updatedAt) << '|'
         << data_.grade << '|' << data_.gradeException << '|' << data_.tutorConsent;
+    if (data_.previousGrade) row << "|previousGrade=true";
     return row.str();
 }
 
@@ -90,6 +91,10 @@ string TutoringClass::getTutorConsent() {
     return data_.tutorConsent;
 }
 
+bool TutoringClass::hasPreviousGrade() const {
+    return data_.previousGrade;
+}
+
 void TutoringClass::setClassID(string value) {
     data_.classID = value;
 }
@@ -140,4 +145,8 @@ void TutoringClass::setGradeException(string value) {
 
 void TutoringClass::setTutorConsent(string value) {
     data_.tutorConsent = value;
+}
+
+void TutoringClass::setPreviousGrade(bool value) {
+    data_.previousGrade = value;
 }

@@ -15,7 +15,7 @@ public:
     explicit StatisticsView(QWidget* parent = nullptr);
     void refresh(Vector<Student*>& students, Vector<Tutor*>& tutors,
                  Vector<TutoringClass*>& classes, int receivingTutors,
-                 ContractPage* contractPage);
+                 int lockedClassCount, ContractPage* contractPage);
 
 signals:
     void refreshRequested();

@@ -17,15 +17,15 @@ struct TutoringClassData {
     string updatedAt;
     string grade;
 
-    // Hai cột cuối chỉ dùng khi đọc lại dữ liệu lớp cũ.
+    // Thỏa thuận của lớp cũ được giữ riêng khi học sinh lên khối.
     string gradeException;
     string tutorConsent;
+    bool previousGrade = false;
 };
 
 class TutoringClass {
 public:
     static constexpr char OPEN[] = "Đang mở";
-    static constexpr char COMPLETED[] = "Hoàn thành";
 
     TutoringClass() = default;
     explicit TutoringClass(TutoringClassData data);
@@ -50,6 +50,7 @@ public:
     string getGrade();
     string getGradeException();
     string getTutorConsent();
+    bool hasPreviousGrade() const;
 
     void setClassID(string value);
     void setStudentID(string value);
@@ -64,6 +65,7 @@ public:
     void setGrade(string value);
     void setGradeException(string value);
     void setTutorConsent(string value);
+    void setPreviousGrade(bool value);
 
 private:
     TutoringClassData data_;

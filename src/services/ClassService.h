@@ -1,10 +1,12 @@
 #pragma once
 
 #include "Student.h"
+#include "Trash.h"
 #include "Tutor.h"
 #include "TutoringClass.h"
 #include "Vector.h"
 
+#include <optional>
 #include <string>
 
 using namespace std;
@@ -16,7 +18,10 @@ public:
 
     // Tính lại số học sinh của từng gia sư và các môn còn thiếu từ danh sách lớp đang mở.
     void synchronize();
+    // Lưu mốc năm học và các lớp liên quan cùng lúc, kể cả khi hồ sơ đang khóa.
+    bool advanceSchoolYear(int year, string& error);
     static bool isAssigned(TutoringClass& item);
+    int studentCountForTutor(const string& tutorId) const;
     bool canReceiveStudents(Tutor& tutor);
     string tutorBlockReason(Tutor& tutor);
     Vector<string> unmatchedSubjects(Student& student);
@@ -24,10 +29,22 @@ public:
     // Khi sửa lịch, bỏ qua giờ của chính lớp đang sửa.
     Vector<string> availableSlots(Student& student, Tutor& tutor, string excludingClassId = {});
 
+    string nextStudentId();
+    string nextTutorId();
     string nextClassId();
     bool create(TutoringClass candidate, string& error);
     bool update(string id, TutoringClass candidate, string& error);
-    bool remove(string id, string& error);
+    bool canChangeStartDate(TutoringClass& item);
+
+    // Lớp và hợp đồng đổi trạng thái cùng nhau, giữ nguyên thỏa thuận đã lưu.
+    bool lockClass(string id, string& error);
+    bool unlockClass(string id, string& error);
+
+    // Hỗ trợ dữ liệu hồ sơ được lưu trữ bởi phiên bản cũ.
+    bool removeStudent(string id, string& error);
+    bool removeTutor(string id, string& error);
+    bool restoreStudent(string id, string& error);
+    bool restoreTutor(string id, string& error);
 
     // Chỉ lưu hồ sơ mới nếu các lớp đang học vẫn hợp lệ.
     bool updateStudent(Student& student, Student proposed, string& error);
@@ -58,6 +75,13 @@ private:
     bool checkOtherClasses(TutoringClass& candidate, TutoringClass* previous, Vector<string>& subjects,
                            string& error);
 
-    bool saveProfileChanges(Student* oldStudent, Tutor* oldTutor, string& error);
-    bool synchronizeAndSave(string& error);
+    bool validateProfileChanges(Student* oldStudent, Tutor* oldTutor, string& error);
+    bool synchronizeAndSave(string& error, const Trash::Change* change = nullptr,
+                            const optional<string>& contracts = nullopt);
+    bool insertClassWithContract(TutoringClass& candidate, bool restoring, string& error);
+
+    template <class T>
+    bool archiveRecord(Vector<T*>& records, T* item, Trash::Kind kind, string id, string& error);
+    template <class T>
+    bool restoreProfile(Vector<T*>& records, Vector<T> deleted, Trash::Kind kind, string id, string& error);
 };

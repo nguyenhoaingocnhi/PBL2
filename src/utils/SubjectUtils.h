@@ -24,6 +24,26 @@ inline string canonical(string value) {
     return value;
 }
 
+inline bool fitsGrade(string subject, int grade) {
+    if (grade < 1 || grade > 12) return false;
+    string key = canonical(subject);
+    if (key.empty()) return false;
+    if (key == "tieng viet") return grade <= 5;
+    if (key == "van" || key == "ly" || key == "hoa" || key == "sinh" ||
+        key == "khoa hoc tu nhien" || key == "giao duc cong dan") return grade >= 6;
+    if (key == "tin hoc" || key == "cong nghe") return grade >= 3;
+    if (key == "su" || key == "dia") return grade >= 4;
+    return true;
+}
+
+inline bool allFitGrade(const Vector<string>& subjects, const string& grade) {
+    const int level = TextUtils::toInt(grade);
+    for (const auto& subject : subjects) {
+        if (!fitsGrade(subject, level)) return false;
+    }
+    return true;
+}
+
 inline bool equals(string a, string b) {
     string key = canonical(a);
     return !key.empty() && key == canonical(b);
