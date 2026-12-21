@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1700" height="470" viewBox="0 0 1700 470">
+  <rect width="1700" height="470" fill="#faf9f1"/>
+  <style>
+    text { font-family: Consolas, "Courier New", monospace; font-size: 21px; font-weight: 600; fill: #244b4e; }
+    .number { fill: #666; font-weight: 400; }
+    .separator { stroke: #deddd5; stroke-width: 1; }
+  </style>
+  <text class="number" x="18" y="46">1</text>
+  <text x="58" y="46">GS002 | Phan Thanh Vy | 0869871398 | 87 Điện Biên Phủ | Nữ | 06/02/1987</text>
+  <text x="58" y="76">Tiếng Việt, Toán | ĐH Sư phạm Đà Nẵng | 15 năm | 180000</text>
+  <text x="58" y="106">T2 17:30-21:00, T3 17:30-21:30, T4 17:30-21:30, T6 17:30-21:30, T7 07:30-11:00</text>
+  <text x="58" y="136">Thanh Khê, Liên Chiểu | true | 1 | grades=1,2,3,4,5</text>
+  <line class="separator" x1="18" y1="156" x2="1680" y2="156"/>
+
+  <text class="number" x="18" y="207">2</text>
+  <text x="58" y="207">GS001 | Lê Hữu Đạt | 0906295171 | 26 Hoàng Diệu | Nam | 25/12/1992</text>
+  <text x="58" y="237">Tiếng Việt | Đại học | 9 năm | 140000</text>
+  <text x="58" y="267">T3 17:00-21:00, T4 17:00-21:00, T5 17:30-21:30, T7 07:30-11:00, CN 07:30-11:00</text>
+  <text x="58" y="297">Hải Châu, Thanh Khê | true | 2 | grades=1,2,3,4,5</text>
+  <line class="separator" x1="18" y1="317" x2="1680" y2="317"/>
+
+  <text class="number" x="18" y="368">3</text>
+  <text x="58" y="368">GS013 | Lê Khắc Duy | 0865914069 | 130 Nguyễn Văn Thoại | Nam | 12/12/1994</text>
+  <text x="58" y="398">Ngữ văn | ĐH Sư phạm Đà Nẵng | 8 năm | 170000</text>
+  <text x="58" y="428">T3 17:30-21:30, T4 17:00-21:00, T5 17:00-21:00, T6 17:00-21:00, CN 07:30-11:00</text>
+  <text x="58" y="458">Sơn Trà, Hải Châu | true | 2 | grades=6,7,8,9,10,11,12</text>
+</svg>

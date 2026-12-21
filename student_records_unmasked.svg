@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="470" viewBox="0 0 1600 470">
+  <rect width="1600" height="470" fill="#faf9f1"/>
+  <style>
+    text { font-family: Consolas, "Courier New", monospace; font-size: 21px; font-weight: 600; fill: #244b4e; }
+    .number { fill: #666; font-weight: 400; }
+    .separator { stroke: #deddd5; stroke-width: 1; }
+  </style>
+  <text class="number" x="18" y="46">1</text>
+  <text x="58" y="46">SV035 | Dương Ngọc Hân | 0932584528 | 119 Tôn Đức Thắng | Nữ | 28/10/2020</text>
+  <text x="58" y="76">Lớp 1 | Tiếng Việt, Toán | T3 17:30-18:30, T6 17:30-18:30, T7 09:30-11:00</text>
+  <text x="58" y="106">Giỏi | 240000 | true | area=Liên Chiểu | gradeYear=2026</text>
+  <line class="separator" x1="18" y1="126" x2="1580" y2="126"/>
+
+  <text class="number" x="18" y="177">2</text>
+  <text x="58" y="177">SV083 | Lê Phương Thảo | 0932556642 | 161 Hà Huy Tập | Nữ | 02/05/2016</text>
+  <text x="58" y="207">Lớp 5 | Tiếng Việt | T4 17:30-18:30, T5 17:30-18:30</text>
+  <text x="58" y="237">Trung bình | 140000 | true | area=Thanh Khê | gradeYear=2026</text>
+  <line class="separator" x1="18" y1="257" x2="1580" y2="257"/>
+
+  <text class="number" x="18" y="308">3</text>
+  <text x="58" y="308">SV029 | Đỗ Bảo An | 0911156050 | 119 Trần Hưng Đạo | Nam | 27/07/2009</text>
+  <text x="58" y="338">Lớp 12 | Ngữ văn | T4 17:30-19:00, T5 17:30-19:00, CN 09:30-11:00</text>
+  <text x="58" y="368">Trung bình | 230000 | false | area=Sơn Trà | gradeYear=2026</text>
+</svg>
