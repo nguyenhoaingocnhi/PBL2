@@ -19,12 +19,17 @@
 #include <QVBoxLayout>
 #include <QVector>
 
+#include <memory>
+#include <vector>
+
 using namespace std;
 
 class ScheduleEditor : public QWidget {
 public:
-    explicit ScheduleEditor(QString initialSchedule, QWidget* parent = nullptr)
-        : QWidget(parent), schedule_(initialSchedule.trimmed()), original_(schedule_.toStdString()) {
+    explicit ScheduleEditor(QString initialSchedule, QWidget* parent = nullptr,
+                            bool allowMultipleRanges = false)
+        : QWidget(parent), schedule_(initialSchedule.trimmed()), original_(schedule_.toStdString()),
+          allowMultipleRanges_(allowMultipleRanges) {
         auto* layout = new QHBoxLayout(this);
         layout->setContentsMargins(0, 0, 0, 0);
         preview_ = new QLineEdit(this);
@@ -110,6 +115,7 @@ private:
     const string original_;
     QLineEdit* preview_;
     bool restricted_ = false;
+    bool allowMultipleRanges_ = false;
     Vector<ScheduleUtils::Slot> allowed_;
 
     static string dayKey(QDate date) {
@@ -155,6 +161,10 @@ private:
     }
 
     void editSchedule() {
+        if (allowMultipleRanges_) {
+            editAvailabilitySchedule();
+            return;
+        }
         struct DayRow {
             string key;
             QCheckBox* day;
@@ -433,6 +443,189 @@ private:
             if (!values.contains(QString::fromStdString(ScheduleUtils::formatSlot(entry)))) unchanged = false;
         if (unchanged) return;
         schedule_ = values.join(',');
+        updatePreview();
+    }
+
+    void editAvailabilitySchedule() {
+        struct WindowRow {
+            QWidget* container = nullptr;
+            QComboBox* day = nullptr;
+            QCheckBox* fullDay = nullptr;
+            QTimeEdit* start = nullptr;
+            QTimeEdit* end = nullptr;
+        };
+        const QStringList dayNames{"Thứ 2", "Thứ 3", "Thứ 4", "Thứ 5",
+                                   "Thứ 6", "Thứ 7", "Chủ nhật"};
+        const QStringList dayKeys{"t2", "t3", "t4", "t5", "t6", "t7", "cn"};
+        std::vector<std::unique_ptr<WindowRow>> rows;
+        QDialog dialog(this);
+        dialog.setWindowTitle("Chọn lịch rảnh");
+        dialog.setStyleSheet(buttonStyle() +
+            "QCheckBox { color:#0F1E4A; }"
+            "QCheckBox::indicator { width:15px; height:15px; background:white; "
+            "border:1px solid #AFC3FF; border-radius:4px; }"
+            "QCheckBox::indicator:checked { image:url(:/lucide/check.png); background:#C9D8FF; }"
+            "QTimeEdit { background:white; color:#0F1E4A; border:1px solid #D9E1F6; "
+            "border-radius:7px; padding:6px; min-width:75px; }");
+        auto* layout = new QVBoxLayout(&dialog);
+        layout->setContentsMargins(20, 18, 20, 18);
+        layout->setSpacing(10);
+        auto* hint = new QLabel("Có thể thêm nhiều khung giờ trong cùng một ngày. "
+                                "Mỗi môn cần tối thiểu 2 khung rảnh.");
+        hint->setWordWrap(true);
+        layout->addWidget(hint);
+
+        auto* scroll = new QScrollArea;
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setWidgetResizable(true);
+        auto* body = new QWidget;
+        auto* rowsLayout = new QVBoxLayout(body);
+        rowsLayout->setContentsMargins(0, 0, 0, 0);
+        rowsLayout->setAlignment(Qt::AlignTop);
+        scroll->setWidget(body);
+        layout->addWidget(scroll, 1);
+
+        auto* error = new QLabel;
+        error->setWordWrap(true);
+        layout->addWidget(error);
+        auto* actions = new QHBoxLayout;
+        auto* add = new QPushButton("Thêm khung giờ");
+        auto* clear = new QPushButton("Bỏ chọn tất cả");
+        auto* cancel = new QPushButton("Hủy");
+        auto* apply = new QPushButton("Áp dụng");
+        apply->setObjectName("applySchedule");
+        apply->setDefault(true);
+        for (auto* button : {add, clear, cancel, apply}) {
+            button->setCursor(Qt::PointingHandCursor);
+            button->setAutoDefault(false);
+        }
+        actions->addWidget(add);
+        actions->addWidget(clear);
+        actions->addStretch();
+        actions->addWidget(cancel);
+        actions->addWidget(apply);
+        layout->addLayout(actions);
+
+        auto values = [&] {
+            QStringList result;
+            for (const auto& row : rows) {
+                const auto day = row->day->currentData().toString().toStdString();
+                if (row->fullDay->isChecked()) {
+                    result << QString::fromStdString(ScheduleUtils::formatSlot({day, 0, 1439, false}));
+                } else {
+                    result << QString::fromStdString(ScheduleUtils::formatSlot({
+                        day, row->start->time().hour() * 60 + row->start->time().minute(),
+                        row->end->time().hour() * 60 + row->end->time().minute(), true}));
+                }
+            }
+            return result;
+        };
+        auto refresh = [&] {
+            const auto joined = values().join(',');
+            const bool valid = ScheduleUtils::validAvailability(joined.toStdString());
+            error->setStyleSheet(valid ? "color:#4A587F;" : "color:#C62848;");
+            error->setText(valid ? QString("%1 khung rảnh đã chọn.").arg(rows.size())
+                                 : "Khung giờ bị trùng, sai ngày hoặc giờ kết thúc không sau giờ bắt đầu.");
+            apply->setEnabled(valid);
+        };
+        auto addRow = [&](ScheduleUtils::Slot initial) {
+            auto row = std::make_unique<WindowRow>();
+            row->container = new QWidget(body);
+            auto* rowLayout = new QHBoxLayout(row->container);
+            rowLayout->setContentsMargins(0, 0, 0, 0);
+            rowLayout->setSpacing(8);
+            row->day = new QComboBox(row->container);
+            for (int i = 0; i < dayKeys.size(); ++i)
+                row->day->addItem(dayNames[i], dayKeys[i]);
+            row->day->setCurrentIndex(row->day->findData(QString::fromStdString(initial.day)));
+            row->fullDay = new QCheckBox("Cả ngày", row->container);
+            row->fullDay->setChecked(!initial.hasTime);
+            row->start = new QTimeEdit(clockTime(initial.start), row->container);
+            row->end = new QTimeEdit(clockTime(initial.end), row->container);
+            for (auto* time : {row->start, row->end}) {
+                time->setDisplayFormat("HH:mm");
+                time->setAlignment(Qt::AlignCenter);
+                time->setButtonSymbols(QAbstractSpinBox::UpDownArrows);
+            }
+            auto* remove = new QPushButton("Xóa", row->container);
+            rowLayout->addWidget(row->day, 2);
+            rowLayout->addWidget(row->fullDay);
+            rowLayout->addWidget(row->start);
+            rowLayout->addWidget(row->end);
+            rowLayout->addWidget(remove);
+            rowsLayout->addWidget(row->container);
+
+            auto* added = row.get();
+            rows.push_back(std::move(row));
+            auto updateEnabled = [added, &refresh] {
+                const bool timed = !added->fullDay->isChecked();
+                added->start->setEnabled(timed);
+                added->end->setEnabled(timed);
+                refresh();
+            };
+            connect(added->day, &QComboBox::currentIndexChanged, &dialog, refresh);
+            connect(added->fullDay, &QCheckBox::toggled, &dialog, updateEnabled);
+            connect(added->start, &QTimeEdit::timeChanged, &dialog, refresh);
+            connect(added->end, &QTimeEdit::timeChanged, &dialog, refresh);
+            connect(remove, &QPushButton::clicked, &dialog, [&, added] {
+                for (auto it = rows.begin(); it != rows.end(); ++it) {
+                    if (it->get() != added) continue;
+                    rowsLayout->removeWidget(added->container);
+                    delete added->container;
+                    rows.erase(it);
+                    refresh();
+                    return;
+                }
+            });
+            updateEnabled();
+        };
+        auto nextAvailable = [&] {
+            const int starts[] = {6 * 60, 8 * 60, 10 * 60, 13 * 60, 15 * 60,
+                                  17 * 60, 19 * 60, 21 * 60};
+            for (const auto& day : dayKeys) {
+                for (int start : starts) {
+                    ScheduleUtils::Slot candidate{day.toStdString(), start, start + 120, true};
+                    bool overlaps = false;
+                    for (const auto& row : rows) {
+                        if (row->day->currentData().toString().toStdString() != candidate.day) continue;
+                        if (row->fullDay->isChecked()) {
+                            overlaps = true;
+                            break;
+                        }
+                        int rowStart = row->start->time().hour() * 60 + row->start->time().minute();
+                        int rowEnd = row->end->time().hour() * 60 + row->end->time().minute();
+                        if (candidate.start < rowEnd && rowStart < candidate.end) {
+                            overlaps = true;
+                            break;
+                        }
+                    }
+                    if (!overlaps) return candidate;
+                }
+            }
+            return ScheduleUtils::Slot{"t2", 18 * 60, 20 * 60, true};
+        };
+
+        for (const auto& entry : ScheduleUtils::parseWindows(schedule_.toStdString()))
+            addRow(entry);
+        connect(add, &QPushButton::clicked, &dialog, [&] { addRow(nextAvailable()); });
+        connect(clear, &QPushButton::clicked, &dialog, [&] {
+            while (!rows.empty()) {
+                auto* container = rows.back()->container;
+                rowsLayout->removeWidget(container);
+                delete container;
+                rows.pop_back();
+            }
+            refresh();
+        });
+        connect(cancel, &QPushButton::clicked, &dialog, &QDialog::reject);
+        connect(apply, &QPushButton::clicked, &dialog, &QDialog::accept);
+        refresh();
+        dialog.resize(720, 560);
+        if (dialog.exec() != QDialog::Accepted) return;
+
+        const auto updated = values().join(',');
+        if (updated == schedule_) return;
+        schedule_ = updated;
         updatePreview();
     }
 };

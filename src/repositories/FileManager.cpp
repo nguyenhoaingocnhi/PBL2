@@ -469,7 +469,7 @@ bool readProfile(Vector<string>& fields, Student& student) {
         student.setGradeYear(year);
     }
     return Validator::isNonNegativeNumber(profile.budgetPerHour) &&
-           ScheduleUtils::valid(profile.availableSchedule) &&
+           ScheduleUtils::validAvailability(profile.availableSchedule) &&
            (!hasArea || rawArea.empty() || !profile.area.empty()) &&
            Validator::isValidDate(person.dateOfBirth) && validBoolean(fields[13]);
 }
@@ -926,10 +926,18 @@ bool FileManager::saveAll(Vector<Student*>& students, Vector<Tutor*>& tutors,
     if (!validStudentRows(students) || !validClassRows(classes)) return false;
     if (change) {
         if (!validStoredId(change->id)) return false;
-        if (!change->row.empty()) {
+        if (!change->row.empty() &&
+            (change->kind == Trash::Kind::Student || change->kind == Trash::Kind::Tutor)) {
             for (auto* lesson : classes) {
                 if (change->kind == Trash::Kind::Student && lesson->getStudentID() == change->id) return false;
                 if (change->kind == Trash::Kind::Tutor && lesson->getTutorID() == change->id) return false;
+            }
+            Vector<TutoringClass> locked;
+            readClassRows(nullptr, &locked);
+            if (!g_storageError.empty()) return false;
+            for (auto& lesson : locked) {
+                if (change->kind == Trash::Kind::Student && lesson.getStudentID() == change->id) return false;
+                if (change->kind == Trash::Kind::Tutor && lesson.getTutorID() == change->id) return false;
             }
         }
     }

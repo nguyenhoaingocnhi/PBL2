@@ -25,6 +25,7 @@ inline const QString BLUE = "#2959DA";
 // Dùng chung tên trạng thái trên danh sách quản lý và biểu đồ thống kê.
 inline const QString STUDENT_MATCHED = "Đã ghép đủ";
 inline const QString STUDENT_NEEDS_TUTOR = "Cần ghép";
+inline const QString STUDENT_NO_SCHEDULE = "Hết lịch rảnh";
 inline const QString TUTOR_READY = "Sẵn sàng";
 inline const QString TUTOR_UNAVAILABLE = "Chưa sẵn sàng";
 inline const QString TUTOR_LOCKED = "Đã khóa";

@@ -454,7 +454,7 @@ bool edit(QWidget* parent, Profile& draft, bool editing, Vector<Profile*>& recor
         initialAmount = editing ? draft.getBudgetPerHour() : "200000";
     }
     auto* amount = new HourlyAmount(details, initialAmount, tutor);
-    auto* schedule = new ScheduleEditor(toQ(initialSchedule), details);
+    auto* schedule = new ScheduleEditor(toQ(initialSchedule), details, !tutor);
     schedule->setObjectName("profileSchedule");
     schedule->preview()->setPlaceholderText("Chọn lịch để có thể ghép lớp");
     auto* amountLabel = label(tutor ? "Học phí / giờ *" : "Ngân sách / giờ");
@@ -561,8 +561,21 @@ bool edit(QWidget* parent, Profile& draft, bool editing, Vector<Profile*>& recor
                 }
             }
         }
+        QString scheduleError = tutor
+            ? scheduleInputError(schedule->text())
+            : ScheduleUtils::validAvailability(schedule->text().toStdString())
+                ? QString() : "Lịch rảnh có khung giờ sai định dạng hoặc bị trùng.";
         if (invalid(amount, moneyError(amount->text(), tutor ? "Học phí" : "Ngân sách")) ||
-            invalid(schedule, scheduleInputError(schedule->text()))) return;
+            invalid(schedule, scheduleError)) return;
+        if constexpr (!tutor) {
+            const auto minimumWindows = SubjectUtils::minimumAvailabilityWindows(selected);
+            if (!editing && ScheduleUtils::parseWindows(schedule->text().toStdString()).size() <
+                                minimumWindows) {
+                invalid(schedule, QString("Chọn tối thiểu %1 khung rảnh cho %2 môn (2 khung/môn).")
+                    .arg(minimumWindows).arg(minimumWindows / 2));
+                return;
+            }
+        }
         const bool canAcceptClasses = !tutorLocked || !tutorLocked->isChecked();
         if constexpr (tutor) {
             if (canAcceptClasses &&

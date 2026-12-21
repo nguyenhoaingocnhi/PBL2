@@ -25,6 +25,8 @@ public:
     bool canReceiveStudents(Tutor& tutor);
     string tutorBlockReason(Tutor& tutor);
     Vector<string> unmatchedSubjects(Student& student);
+    Vector<string> studentFreeSlots(Student& student);
+    Vector<string> tutorFreeSlots(Tutor& tutor);
 
     // Khi sửa lịch, bỏ qua giờ của chính lớp đang sửa.
     Vector<string> availableSlots(Student& student, Tutor& tutor, string excludingClassId = {});

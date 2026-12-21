@@ -42,7 +42,8 @@ Cuộn xuống **Lớp đang học** hoặc **Lớp đang dạy** để xem mã 
 
 ### Lịch dạy và học
 
-- Trong hồ sơ, bấm **Chọn giờ** để đặt một khoảng rảnh cho mỗi ngày. Có thể dùng chung giờ cho nhiều ngày. Bỏ chọn **Đặt giờ** nếu rảnh cả ngày. Nếu lịch lớp chỉ ghi thứ mà thiếu giờ, ứng dụng dành cả ngày đó cho lớp.
+- Trong hồ sơ học sinh, bấm **Chọn giờ** để thêm nhiều khung rảnh, kể cả nhiều khung trong cùng một ngày. Khi tạo học sinh cần ít nhất **2 khung cho mỗi môn** (ví dụ: 2 môn cần 4 khung). Có thể dùng chung giờ cho nhiều ngày. Bỏ chọn **Cả ngày** nếu rảnh cả ngày.
+- Gia sư vẫn chọn tối đa một khung cho mỗi ngày. Nếu lịch lớp chỉ ghi thứ mà thiếu giờ, ứng dụng dành cả ngày đó cho lớp.
 - Khi ghép, ứng dụng trừ lịch bận của cả hai bên và liệt kê các khoảng trống chung từ **60 phút liên tục**. Ví dụ, hai bên rảnh thứ Hai từ 14:00 đến 21:00, gia sư bận từ 16:00 đến 18:00. Có thể chọn khung 14:00–16:00 hoặc 18:00–21:00. Mỗi lớp vẫn chỉ xếp một buổi mỗi ngày.
 - Nếu một bên đã đặt giờ, buổi học phải ghi giờ cụ thể. Hai buổi có thể nối tiếp nhau. Mỗi buổi mới hoặc đổi giờ phải dài ít nhất 60 phút. Buổi ngắn đã lưu được giữ lại nếu không đổi thứ và giờ.
 - **Học từ ngày** là ngày sớm nhất có thể học. Ứng dụng gợi ý một buổi tối đa 90 phút. Dòng **Buổi đầu tiên** cho biết ngày bắt đầu thực tế theo lịch tuần.
@@ -97,16 +98,17 @@ Khóa hồ sơ tạm dừng ghép mới và bổ sung môn. Các lớp hiện c�
 |---|---|---|
 | Học sinh | Đã ghép đủ | Hồ sơ chưa khóa và tất cả môn đã đăng ký đều có gia sư |
 | Học sinh | Cần ghép | Học sinh chưa khóa còn thiếu gia sư cho ít nhất một môn hoặc chưa đăng ký môn |
+| Học sinh | Hết lịch rảnh | Còn môn chưa ghép nhưng các khung rảnh đều đã được dùng |
 | Học sinh | Đã khóa | Tạm dừng tìm gia sư cho học sinh này |
 | Gia sư | Sẵn sàng | Đã mở khóa, có môn và khối dạy, học phí dương, dưới 8 học sinh và còn ít nhất một khoảng rảnh đủ 60 phút |
 | Gia sư | Đã khóa | Tạm dừng nhận lớp mới |
-| Gia sư | Chưa sẵn sàng | Hồ sơ chưa khóa nhưng thiếu thông tin, kín lịch hoặc đã đủ 8 học sinh |
+| Gia sư | Chưa sẵn sàng | Thiếu điều kiện hồ sơ, đã đủ 8 học sinh hoặc các lớp đang mở đã dùng hết lịch rảnh; cột **Lý do** nêu nguyên nhân |
 | Lớp học | Đang mở | Đã ghép gia sư và chưa kết thúc |
 | Lớp học | Đã khóa | Chỉ xem thông tin lớp, không giữ giờ học hoặc chỗ của gia sư |
 | Hợp đồng | Có hiệu lực | Còn hiệu lực, được ghi nhận thêm tiền nếu còn phải thu |
 | Hợp đồng | Đã hủy | Ngừng thu, giữ lịch sử thanh toán |
 
-Trong danh sách **Gia sư**, thẻ **Tất cả** hiển thị cả gia sư **Chưa sẵn sàng**. Trang **Tổng quan**, **Gia sư** và **Thống kê** đếm riêng các hồ sơ **Đã khóa**. Số **Chưa sẵn sàng** chỉ hiện khi có gia sư chưa khóa và chưa thể nhận thêm lớp.
+Trong danh sách **Gia sư**, thẻ **Tất cả** hiển thị cả gia sư **Chưa sẵn sàng**. Cột **Lý do** cho biết vì sao gia sư chưa thể nhận lớp, bao gồm cả trường hợp đã hết lịch rảnh. Trang **Tổng quan**, **Gia sư** và **Thống kê** gộp các lý do này vào **Chưa sẵn sàng** và cập nhật số liệu khi lớp được tạo, chỉnh sửa, khóa hoặc mở khóa.
 
 ## Địa chỉ và khu vực
 
@@ -150,12 +152,12 @@ Trong **Thống kê**, mỗi biểu đồ tròn tính tỷ lệ trên tổng s�
 
 | Biểu đồ | Trạng thái | Tổng trong bộ mẫu |
 |---|---|---:|
-| Học sinh | Đã ghép đủ (48), Cần ghép (48), Đã khóa (0) | 96 |
-| Gia sư | Sẵn sàng (12), Đã khóa (12) | 24 |
+| Học sinh | Đã ghép đủ (48), Cần ghép (48), Hết lịch rảnh (0), Đã khóa (0) | 96 |
+| Gia sư | Sẵn sàng (12), Đã khóa (12), Chưa sẵn sàng (0) | 24 |
 | Lớp học | Đang mở (48), Đã khóa (48) | 96 |
 | Hợp đồng | Có hiệu lực (48), Đã hủy (48) | 96 |
 
-Biểu đồ **Gia sư** chỉ hiện thêm **Chưa sẵn sàng** khi có gia sư chưa khóa nhưng chưa đủ điều kiện nhận lớp.
+Biểu đồ **Gia sư** gộp các trường hợp chưa đủ điều kiện nhận lớp vào **Chưa sẵn sàng**; lý do chi tiết được hiển thị trong danh sách gia sư.
 
 Chỉ số **Tỷ lệ ghép đủ môn** tính trên số học sinh chưa khóa. Ví dụ, trong 10 học sinh có 2 em đã khóa và 4 em đã ghép đủ. Phần **Đã ghép đủ** trên biểu đồ tròn chiếm 4/10 = 40%. Chỉ số ghép đủ môn là 4/8 = 50%.
 
@@ -191,7 +193,7 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-Trên Windows, chạy `run_app.bat` hoặc mở `build/PBL2App.exe`. Sau khi sửa mã nguồn, biên dịch lại trước khi chạy. Nếu CMake chưa tìm được Qt, thêm `-DCMAKE_PREFIX_PATH=<đường dẫn Qt6>` vào lệnh cấu hình. Để chỉ kiểm thử backend, cấu hình với `-DBUILD_QT_APP=OFF`.
+Trên Windows, chạy `run_app.bat` để biên dịch cập nhật rồi mở ứng dụng. Nếu mở trực tiếp `build/PBL2App.exe`, hãy biên dịch lại sau khi sửa mã nguồn. Nếu CMake chưa tìm được Qt, thêm `-DCMAKE_PREFIX_PATH=<đường dẫn Qt6>` vào lệnh cấu hình. Để chỉ kiểm thử backend, cấu hình với `-DBUILD_QT_APP=OFF`.
 
 Biểu tượng trong thanh điều hướng, tiêu đề và nút thao tác dùng chung bộ [Lucide](https://lucide.dev/). Các tệp được đóng gói trong tài nguyên Qt kèm [giấy phép](assets/lucide/LICENSE) và dùng được khi ngoại tuyến.
 
@@ -223,10 +225,10 @@ Nút **Dữ liệu cũ** chỉ hiện trên thanh bên khi còn hồ sơ học s
 
 Mỗi dòng là một bản ghi. Các cột cách nhau bằng `|`, ngày theo dạng `dd/MM/yyyy`. Học phí và ngân sách tính bằng đồng/giờ, phí dịch vụ và số tiền trên phiếu tính bằng đồng.
 
-- `student.txt` có 15 cột cơ bản gồm mã, họ tên, số điện thoại, địa chỉ, giới tính, ngày sinh, khối, môn cần học, lịch rảnh, học lực, giới tính gia sư mong muốn, ngân sách, ghi chú, đã ghép đủ môn và khu vực như `area=Liên Chiểu`. Hồ sơ khóa có thêm `locked=true` sau khu vực. Trường cuối `gradeYear=2026` ghi năm bắt đầu của năm học ứng với khối đang lưu. Dòng cũ thiếu cột khóa được hiểu là chưa khóa. Nếu dòng cũ thiếu khu vực và địa chỉ chỉ ghi tên quận, huyện, ứng dụng dùng tên đó làm khu vực.
+- `student.txt` có 15 cột cơ bản gồm mã, họ tên, số điện thoại, địa chỉ, giới tính, ngày sinh, khối, môn cần học, lịch rảnh, học lực, giới tính gia sư mong muốn, ngân sách, ghi chú, đã ghép đủ môn và khu vực như `area=Liên Chiểu`. Lịch học sinh có thể ghi nhiều khung cùng thứ. Hồ sơ khóa có thêm `locked=true` sau khu vực. Trường cuối `gradeYear=2026` ghi năm bắt đầu của năm học ứng với khối đang lưu. Dòng cũ thiếu cột khóa được hiểu là chưa khóa. Nếu dòng cũ thiếu khu vực và địa chỉ chỉ ghi tên quận, huyện, ứng dụng dùng tên đó làm khu vực.
 - `tutor.txt` có 16 cột gồm mã, họ tên, số điện thoại, địa chỉ, giới tính, ngày sinh, môn dạy, trình độ, số năm kinh nghiệm, mô tả kinh nghiệm, học phí, lịch rảnh, khu vực dạy, quyền nhận lớp (`false` khi đã khóa), số học sinh hiện có và các khối như `grades=6,7,8`.
 - `class.txt` có 13 cột cơ bản gồm mã lớp, mã học sinh, mã gia sư, môn, lịch, ngày bắt đầu, trạng thái, học phí, ngày tạo, ngày cập nhật, khối và hai cột lịch sử. Lớp mới để trống hai cột lịch sử. Lớp giữ khối đã thỏa thuận sau khi học sinh lên khối có thêm cột 14 `previousGrade=true`. Ứng dụng vẫn đọc dòng cũ 10–12 cột. Khi chuyển đổi yêu cầu cũ chưa có gia sư, chương trình đối chiếu liên kết và lưu bản gốc vào `data/archive/class_before_two_states*.txt`.
-- Ba tệp trên ghi lịch theo từng ngày, ví dụ `T2 18:00-20:00,T4 17:30-19:00,CN`. Lịch cũ chỉ ghi thứ như `T2,T4,T6` vẫn đọc được.
+- Ba tệp trên ghi lịch theo các khung ngày-giờ, ví dụ `T2 18:00-20:00,T2 20:30-22:00,T4 17:30-19:00,CN`. Lịch lớp và lịch gia sư vẫn tối đa một khung mỗi thứ; lịch rảnh học sinh có thể có nhiều khung. Lịch cũ chỉ ghi thứ như `T2,T4,T6` vẫn đọc được.
 - `contracts.txt` lưu hợp đồng ở dòng `C` và phiếu thu ở dòng `P`. `admin.txt` lưu tên tài khoản, muối và mật khẩu đã băm.
 - Khi lưu `class.txt`, cột trạng thái ghi `Đang mở`. Lớp đã khóa có thêm tiền tố `LOCKED|` trước mã lớp, ví dụ `LOCKED|LH097|…`. Ứng dụng vẫn đọc tiền tố cũ `DELETED|` của lớp và đổi sang `LOCKED|` ở lần lưu lớp kế tiếp. Trong tệp hồ sơ và hợp đồng, `DELETED|` vẫn chỉ bản ghi đã xóa ở phiên bản cũ.
 

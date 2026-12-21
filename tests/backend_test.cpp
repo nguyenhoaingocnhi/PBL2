@@ -459,6 +459,59 @@ static TutoringClass makeClass(string id, string student,
                          status, rate, "01/09/2026", "01/09/2026");
 }
 
+static void testStudentAvailabilityMinimums() {
+    section("Nhiều khung rảnh mỗi thứ và trạng thái hết lịch");
+    const Vector<string> subjects{"Toán", "Tiếng Anh"};
+    const string hours =
+        "T2 08:00-10:00,T2 14:00-16:00,T4 08:00-10:00,T4 14:00-16:00";
+    CHECK(SubjectUtils::minimumAvailabilityWindows(subjects) == 4);
+    CHECK(SubjectUtils::minimumAvailabilityWindows({"Anh", "Tiếng Anh"}) == 2);
+    CHECK(ScheduleUtils::validAvailability(hours, false));
+    CHECK(!ScheduleUtils::validAvailability(
+        "T2 08:00-10:00,T2 09:00-11:00", false));
+    CHECK(ScheduleUtils::commonSlots(
+        "T2 08:00-10:00,T2 14:00-16:00",
+        "T2 09:00-11:00,T2 15:00-17:00").size() == 2);
+
+    Student student = makeStudent(subjects, "Hải Châu", hours, "250000");
+    Vector<Student*> students{&student};
+    Vector<Tutor*> tutors{
+        makeTutor("GS901", "Nam", {"Toán"}, 5, "150000",
+                  "T2 08:00-10:00,T4 08:00-10:00", {"Hai Chau"})
+    };
+    auto first = makeClass("LH901", "SV900", "GS901", TutoringClass::OPEN,
+                           "Toán", "T2 08:00-10:00");
+    auto second = makeClass("LH902", "SV900", "GS902", TutoringClass::OPEN,
+                            "Tiếng Anh", "T2 14:00-16:00");
+    auto third = makeClass("LH903", "SV900", "GS903", TutoringClass::OPEN,
+                           "Toán", "T4 08:00-10:00");
+    auto fourth = makeClass("LH904", "SV900", "GS904", TutoringClass::OPEN,
+                            "Tiếng Anh", "T4 14:00-16:00");
+    Vector<TutoringClass*> classes;
+    ClassService service(students, tutors, classes);
+    CHECK(service.studentFreeSlots(student).size() == 4);
+    classes.push_back(&first);
+    auto tutorRemaining = service.tutorFreeSlots(*tutors[0]);
+    CHECK(tutorRemaining.size() == 1 && tutorRemaining[0] == "T4 08:00-10:00");
+    auto remaining = service.studentFreeSlots(student);
+    CHECK(remaining.size() == 3 && remaining[0] == "T2 14:00-16:00" &&
+          remaining[1] == "T4 08:00-10:00" && remaining[2] == "T4 14:00-16:00");
+    classes.push_back(&second);
+    classes.push_back(&third);
+    classes.push_back(&fourth);
+    CHECK(service.studentFreeSlots(student).empty());
+    CHECK(service.tutorFreeSlots(*tutors[0]).size() == 1);
+    auto fifth = makeClass("LH905", "SV901", "GS901", TutoringClass::OPEN,
+                           "Toán", "T4 08:00-10:00");
+    classes.push_back(&fifth);
+    CHECK(service.tutorFreeSlots(*tutors[0]).empty());
+    CHECK(service.tutorBlockReason(*tutors[0]) == "Đã kín lịch dạy.");
+    classes.pop_back();
+    CHECK(service.tutorFreeSlots(*tutors[0]).size() == 1);
+    CHECK(service.tutorBlockReason(*tutors[0]).empty());
+    delete tutors[0];
+}
+
 static void testAreaAndHourMatching() {
     section("Khu vực, địa chỉ và giờ học");
     CHECK(AreaUtils::names().size() == 8);
@@ -738,12 +791,12 @@ static void testClassBusinessLogic() {
           locked[0].getStartDate() == "01/09/2026" && locked[0].getSchedule() == "T4");
     CHECK(!service.canDeleteTutor("GS001")); // LH001 vẫn đang mở.
 
-    // Khóa lớp còn lại giải phóng cả hai hồ sơ.
+    // Lớp đã khóa vẫn tham chiếu HS/GS nên không cho xóa hồ sơ còn liên kết.
     CHECK(service.lockClass("LH001", error));
     CHECK(!first->getIsMatched());
     CHECK(tutors[0]->getCurrentStudents() == 0);
-    CHECK(service.canDeleteStudent("SV001") && service.canDeleteTutor("GS002"));
-    CHECK(service.canDeleteTutor("GS001") && service.canDeleteStudent("SV002"));
+    CHECK(!service.canDeleteStudent("SV001") && service.canDeleteTutor("GS002"));
+    CHECK(!service.canDeleteTutor("GS001") && !service.canDeleteStudent("SV002"));
     CHECK(!service.lockClass("LH001", error));
 
     // Files agree with derived state after a successful transaction.
@@ -805,14 +858,17 @@ static void testClassCapacityAndRollback() {
     CHECK(service.canReceiveStudents(*tutors[0]));
     CHECK(service.create(extra, error));
     CHECK(!service.canReceiveStudents(*tutors[0]));
-    // Giới hạn nhận thêm học sinh áp dụng khi tạo lớp, kể cả sau khi mở lại lớp cũ.
-    CHECK(service.unlockClass("LH1", error));
-    CHECK(service.isAssignedTo("SV1", "GS001") && classes.size() == MatchingService::kMaxStudentsPerTutor + 1);
-    CHECK(tutors[0]->getCurrentStudents() == MatchingService::kMaxStudentsPerTutor + 1);
-    CHECK(!service.canReceiveStudents(*tutors[0]));
-    CHECK(service.lockClass("LH1", error));
+    // Không cho mở lại lớp cũ nếu gia sư đã đạt tối đa 8 học sinh.
+    CHECK(!service.unlockClass("LH1", error));
+    CHECK(!service.isAssignedTo("SV1", "GS001") && classes.size() == MatchingService::kMaxStudentsPerTutor);
     CHECK(tutors[0]->getCurrentStudents() == MatchingService::kMaxStudentsPerTutor);
+    CHECK(!service.canReceiveStudents(*tutors[0]));
     CHECK(service.lockClass("LH2", error));
+    CHECK(tutors[0]->getCurrentStudents() == MatchingService::kMaxStudentsPerTutor - 1);
+    CHECK(service.unlockClass("LH1", error));
+    CHECK(service.isAssignedTo("SV1", "GS001") && classes.size() == MatchingService::kMaxStudentsPerTutor);
+    CHECK(tutors[0]->getCurrentStudents() == MatchingService::kMaxStudentsPerTutor);
+    CHECK(service.lockClass("LH1", error));
     CHECK(service.create(makeClass("LH98", "SV1", "GS001", TutoringClass::OPEN, "Toán Lớp 10", "T2 10:00-11:00"), error));
 
     // Simulate an unwritable/missing destination and verify no in-memory class
@@ -973,7 +1029,7 @@ static void testSubjectRegistrationAndMatching() {
     CHECK(service.unmatchedSubjects(*s).size() == 2);
     CHECK(tutors[0]->getCurrentStudents() == 0 && tutors[1]->getCurrentStudents() == 0);
     CHECK(!service.hasAssignedSubject("SV001", "toan"));
-    CHECK(classes.empty() && service.canDeleteStudent("SV001"));
+    CHECK(classes.empty() && !service.canDeleteStudent("SV001"));
     CHECK(FileManager::lockedClasses().size() == 2);
 
     for (size_t i = 0; i < students.size(); ++i) delete students[i];
@@ -1464,7 +1520,8 @@ static void checkSampleData(filesystem::path data, bool demo) {
     CHECK(!classes.empty());
     for (size_t i = 0; i < students.size(); ++i) {
         CHECK(savedCoverage[i] == students[i]->getIsMatched());
-        CHECK(students[i]->getIsMatched() == (!students[i]->getNeedSubjects().empty() &&
+        CHECK(students[i]->getIsMatched() == (!students[i]->getIsLocked() &&
+                                              !students[i]->getNeedSubjects().empty() &&
                                               service.unmatchedSubjects(*students[i]).empty()));
     }
     for (size_t i = 0; i < tutors.size(); ++i) {
@@ -2113,8 +2170,17 @@ static void testSoftDeleteAndRestore() {
     CHECK(classes.empty() && !service.isAssignedTo("SV900", "GS900"));
     CHECK(students.size() == 1 && !students[0]->getIsMatched());
     CHECK(tutors.size() == 1 && tutors[0]->getCurrentStudents() == 0 && service.canReceiveStudents(*tutors[0]));
-    CHECK(service.removeStudent("SV900", error));
-    CHECK(service.removeTutor("GS900", error));
+    CHECK(!service.canDeleteStudent("SV900") && !service.canDeleteTutor("GS900"));
+    CHECK(!service.removeStudent("SV900", error));
+    CHECK(!service.removeTutor("GS900", error));
+    // Giả lập dữ liệu cũ có hồ sơ đã bị xóa dù vẫn còn lớp khóa để kiểm tra luồng khôi phục.
+    {
+        ofstream sOut(dir / "student.txt", ios::binary | ios::trunc);
+        sOut << "DELETED|" << studentRow << "\n";
+        ofstream tOut(dir / "tutor.txt", ios::binary | ios::trunc);
+        tOut << "DELETED|" << tutorRow << "\n";
+    }
+    reopen();
     CHECK(students.empty() && tutors.empty());
 
     // Cả hai đường ghi phải giữ nguyên bản ghi trong thùng rác, kể cả các cột trống.
@@ -2159,19 +2225,20 @@ static void testSoftDeleteAndRestore() {
     CHECK(tutors.size() == 1 && tutors[0]->toString() == tutorRow);
     CHECK(FileManager::deletedStudents().empty() && FileManager::deletedTutors().empty());
 
-    // Trong lúc LH900 bị khóa, một học sinh khác đã đặt đúng giờ của gia sư.
+    // Trong lúc LH900 bị khóa, một học sinh khác đã đặt đúng giờ của gia sư => chặn mở khóa trùng giờ.
     auto* other = new Student(makeStudent({"Toán"}, "Hải Châu", slot, "200000"));
     other->setPersonID("SV901");
     students.push_back(other);
     CHECK(service.create(makeClass("LH901", "SV901", "GS900", TutoringClass::OPEN, "Toán", slot), error));
+    CHECK(!service.unlockClass("LH900", error));
+    CHECK(classes.size() == 1 && service.isAssignedTo("SV901", "GS900") && !service.isAssignedTo("SV900", "GS900"));
+    CHECK(service.lockClass("LH901", error));
     CHECK(service.unlockClass("LH900", error));
     CHECK(!service.unlockClass("LH900", error)); // Cùng mã chỉ có một lớp đang mở.
-    CHECK(classes.size() == 2 && service.isAssignedTo("SV901", "GS900") && service.isAssignedTo("SV900", "GS900"));
-    CHECK(classes.size() == 2 && classes[0]->getSchedule() == slot && classes[1]->getSchedule() == slot);
+    CHECK(classes.size() == 1 && classes[0]->getSchedule() == slot && service.isAssignedTo("SV900", "GS900"));
     CHECK(ledger.reload(error) && ledger.contracts().size() == 2);
     CHECK(ledger.find("CTC900") && ledger.find("CTC900")->active && ledger.outstanding("CTC900") == 400000);
-    CHECK(ledger.find("CTC901") && ledger.find("CTC901")->active && ledger.find("CTC901")->referenceId == "LH901");
-    CHECK(service.lockClass("LH901", error));
+    CHECK(ledger.find("CTC901") && !ledger.find("CTC901")->active && ledger.find("CTC901")->referenceId == "LH901");
     reopen();
     CHECK(classes.size() == 1 && classes[0]->toString() == lesson.toString());
     CHECK(service.isAssignedTo("SV900", "GS900") && service.countInvalidClasses() == 0);
@@ -2335,12 +2402,17 @@ static void testCompletedClassContractMigration() {
     CHECK(saved.find("LOCKED|LH007|") != string::npos && saved.find("LOCKED|LH008|") != string::npos);
     CHECK(saved.find("Hoàn thành") == string::npos && saved.find("Đã khóa") == string::npos);
 
-    // Mở lại đúng lịch đã lưu của lớp và giữ nguyên giờ rảnh hiện tại của học sinh.
+    // Không cho mở lại lớp khi lịch lớp không còn nằm trong giờ rảnh của học sinh.
     auto changed = student;
     changed.setAvailableSchedule("T3");
     CHECK(service.updateStudent(student, changed, error));
+    CHECK(!service.unlockClass("LH007", error));
+    CHECK(classes.empty() && !student.getIsMatched());
+    // Mở rộng lại lịch rảnh bao phủ T2 để mở khóa lớp LH007.
+    changed.setAvailableSchedule("T2,T3");
+    CHECK(service.updateStudent(student, changed, error));
     CHECK(service.unlockClass("LH007", error));
-    CHECK(student.getAvailableSchedule() == "T3");
+    CHECK(student.getAvailableSchedule() == "T2,T3");
     for (auto* item : classes) delete item;
     classes = FileManager::loadClasses();
     service.synchronize();
@@ -2351,13 +2423,11 @@ static void testCompletedClassContractMigration() {
     CHECK(ledger.reload(error) && ledger.ensureClassContracts(error));
     checkHistory(true);
 
-    // Hai lớp trùng học sinh, gia sư, môn và lịch vẫn có hai hợp đồng độc lập.
-    CHECK(service.unlockClass("LH008", error));
-    CHECK(classes.size() == 2 && student.getEnrolledClasses().size() == 2);
-    CHECK(tutors[0]->getCurrentStudents() == 1 && tutors[0]->getTeachingClasses().size() == 2);
-    CHECK(ledger.reload(error));
-    checkHistory(true, true);
+    // Chặn mở lại lớp thứ hai trùng học sinh, gia sư, môn và lịch với lớp đang mở.
+    CHECK(!service.unlockClass("LH008", error));
+    CHECK(classes.size() == 1 && student.getEnrolledClasses().size() == 1);
     CHECK(service.lockClass("LH007", error));
+    CHECK(service.unlockClass("LH008", error));
     CHECK(classes.size() == 1 && classes[0]->getClassID() == "LH008");
     CHECK(ledger.reload(error) && ledger.ensureClassContracts(error));
     checkHistory(false, true);
@@ -2395,7 +2465,7 @@ static void testUnlockAfterProfileChanges() {
     ContractService ledger(students, tutors, classes);
     string error;
     CHECK(classes.empty() && FileManager::lockedClasses().size() == 2 && ledger.reload(error));
-    // Khi lớp bị khóa, học sinh lên khối, bỏ môn Anh và giảm ngân sách.
+    // Khi lớp bị khóa, học sinh lên khối, bỏ môn Anh và giảm ngân sách; giờ rảnh vẫn không bao phủ T2.
     auto changed = student;
     changed.setGrade("11");
     changed.setNeedSubjects({"Ngữ văn", "Toán"});
@@ -2406,6 +2476,16 @@ static void testUnlockAfterProfileChanges() {
     auto profile = *tutor;
     profile.setSubjects({"Anh"});
     profile.setIsAvailable(false);
+    // Gia sư đang khóa có thể xóa sạch giờ rảnh khi không còn lớp mở,
+    // nhưng sau đó sẽ bị chặn nếu cố mở khóa lớp cũ cần giờ đó.
+    profile.setAvailability("");
+    CHECK(service.updateTutor(*tutor, profile, error));
+    CHECK(!service.unlockClass("LH041", error));
+    CHECK(classes.empty());
+    // Cập nhật lại giờ rảnh bao phủ cả T2 và T3; vẫn giữ trạng thái khóa của HS và GS.
+    changed.setAvailableSchedule("T2 18:00-20:00,T3 17:00-21:00");
+    CHECK(service.updateStudent(student, changed, error));
+    profile.setAvailability("T2 18:00-20:00,T3 18:00-22:00");
     CHECK(service.updateTutor(*tutor, profile, error));
     CHECK(student.getIsLocked() && !tutor->getIsAvailable() && !tutor->teachesGrade("11"));
 
@@ -2434,7 +2514,7 @@ static void testUnlockAfterProfileChanges() {
 
     CHECK(service.unlockClass("LH041", error));
     CHECK(!tutor->getIsAvailable() && tutor->getCurrentStudents() == 1 && !tutor->teachesGrade("11"));
-    CHECK(tutor->getAvailability() == "T3 18:00-22:00" && tutor->getRatePerHour() == "180000");
+    CHECK(tutor->getAvailability() == "T2 18:00-20:00,T3 18:00-22:00" && tutor->getRatePerHour() == "180000");
     CHECK(student.toString() == studentRow && student.getEnrolledClasses().size() == 1);
     auto savedTutors = FileManager::loadTutors();
     CHECK(savedTutors.size() == 1 && savedTutors[0]->toString() == tutor->toString());
@@ -2442,8 +2522,10 @@ static void testUnlockAfterProfileChanges() {
     for (auto* item : classes) delete item;
     classes = FileManager::loadClasses();
     service.synchronize();
+    // Gia sư chưa dạy khối 11 nên lớp giữ khối cũ 10 và gắn cờ previousGrade.
     CHECK(classes.size() == 1 && classes[0]->getClassID() == "LH041" &&
-          classes[0]->getGrade() == "11" && classes[0]->getSubject() == "11 - Tiếng Anh" &&
+          classes[0]->getGrade() == "10" && classes[0]->getSubject() == "10 - Tiếng Anh" &&
+          classes[0]->hasPreviousGrade() &&
           classes[0]->getSchedule() == "T2 18:00-19:30" && classes[0]->getRatePerHour() == "150000");
     CHECK(service.countInvalidClasses() == 0 && service.hasAssignedSubject("SV900", "Anh"));
     CHECK(ledger.reload(error));
@@ -2497,9 +2579,9 @@ static void testUnlockAfterProfileChanges() {
     CHECK(classes.empty() && snapshot() == locked && ledger.reload(error));
     CHECK(ledger.find("CTC42") && !ledger.find("CTC42")->active && ledger.outstanding("CTC42") == 0);
     CHECK(service.unlockClass("LH042", error));
-    CHECK(classes.size() == 1 && classes[0]->getGrade() == "11" &&
-          classes[0]->getSubject() == "Toán, Tiếng Anh lớp 11" && classes[0]->getSchedule() == "T3 19:30-21:00");
-    CHECK(student.getGrade() == "11" && student.getAvailableSchedule() == "T3 17:00-21:00");
+    CHECK(classes.size() == 1 && classes[0]->getGrade() == "10" && classes[0]->hasPreviousGrade() &&
+          classes[0]->getSubject() == "Toán, Tiếng Anh lớp 10" && classes[0]->getSchedule() == "T3 19:30-21:00");
+    CHECK(student.getGrade() == "11" && student.getAvailableSchedule() == "T2 18:00-20:00,T3 17:00-21:00");
     CHECK(!student.getIsMatched() && service.countInvalidClasses() == 0);
     CHECK(!SubjectUtils::contains(tutor->getSubjects(), "Toán") && student.getBudgetPerHour() == "100000");
     CHECK(ledger.reload(error) && ledger.contracts().size() == 2 && ledger.totalRevenue() == 100000);
@@ -2522,7 +2604,8 @@ static void testUnlockAfterProfileChanges() {
     loseTutorSlot.setAvailability("T4 18:00-22:00");
     CHECK(!service.updateTutor(*tutor, loseTutorSlot, error));
     CHECK(SubjectUtils::contains(student.getNeedSubjects(), "Toán") && SubjectUtils::contains(tutor->getSubjects(), "Anh"));
-    CHECK(student.getAvailableSchedule() == "T3 17:00-21:00" && tutor->getAvailability() == "T3 18:00-22:00");
+    CHECK(student.getAvailableSchedule() == "T2 18:00-20:00,T3 17:00-21:00" &&
+          tutor->getAvailability() == "T2 18:00-20:00,T3 18:00-22:00");
     CHECK(service.lockClass("LH042", error) && ledger.reload(error) && ledger.find("CTC42") && !ledger.find("CTC42")->active);
     CHECK(service.unlockClass("LH042", error) && ledger.reload(error) && ledger.find("CTC42") && ledger.find("CTC42")->active);
     for (auto* item : classes) delete item;
@@ -2875,13 +2958,13 @@ static void testSchoolYearPromotion() {
         CHECK(students[2]->getGrade() == "12" && service.countInvalidClasses() == 0);
     }
 
-    // Khi mở lại lớp, giữ khối mới của học sinh và danh sách khối dạy của gia sư.
+    // Khi mở lại lớp, gia sư chỉ dạy khối 5 nên giữ khối cũ và gắn cờ previousGrade.
     CHECK(service.lockClass("LH002", error));
     reopen();
     CHECK(service.unlockClass("LH002", error));
     CHECK(tutors.size() == 4 && tutors[1]->teachesGrade("5") && !tutors[1]->teachesGrade("9"));
-    CHECK(classes.size() == 4 && !classes[3]->hasPreviousGrade() && classes[3]->getGrade() == "9" &&
-          classes[3]->getSubject() == "9 - Anh");
+    CHECK(classes.size() == 4 && classes[3]->hasPreviousGrade() && classes[3]->getGrade() == "5" &&
+          classes[3]->getSubject() == "5 - Anh");
     CHECK(service.countInvalidClasses() == 0);
     clearLists();
     FileManager::setDataDirectory("");
@@ -3381,6 +3464,66 @@ static void testStrictGradeMatching() {
     delete student; delete secondStudent; fs::remove_all(dir);
 }
 
+static void testUnlockConflictAndGradeGuards() {
+    section("Mở khóa lớp: chặn trùng môn, trùng cặp HS-GS, sai khối và giữ trạng thái khóa hồ sơ");
+    namespace fs = filesystem;
+    auto dir = fs::temp_directory_path() / ("tutorflow_unlock_guards_" + to_string(time(nullptr)));
+    const bool created = fs::create_directory(dir);
+    CHECK(created);
+    if (!created) return;
+    FileManager::setDataDirectory(dir.string());
+
+    auto student = makeStudent({"Toán", "Anh"}, "Hải Châu", "T2,T3,T4", "200000");
+    auto* tutorA = makeTutor("GS901", "Nam", {"Toán", "Anh"}, 4, "150000", "T2,T3,T4", {"Hải Châu"});
+    auto* tutorB = makeTutor("GS902", "Nữ", {"Toán", "Anh"}, 4, "150000", "T2,T3,T4", {"Hải Châu"});
+    Vector<Student*> students{&student};
+    Vector<Tutor*> tutors{tutorA, tutorB};
+    Vector<TutoringClass*> classes;
+    ClassService service(students, tutors, classes);
+    string error;
+
+    CHECK(service.create(makeClass("LH901", "SV900", "GS901", TutoringClass::OPEN, "10 - Toán", "T2"), error));
+    CHECK(service.lockClass("LH901", error));
+
+    // 1. Trùng môn với lớp đang mở khác của học sinh (khác gia sư, khác lịch).
+    CHECK(service.create(makeClass("LH902", "SV900", "GS902", TutoringClass::OPEN, "10 - Toán", "T3"), error));
+    CHECK(!service.unlockClass("LH901", error));
+    CHECK(classes.size() == 1 && classes[0]->getClassID() == "LH902");
+    CHECK(service.lockClass("LH902", error));
+
+    // 2. Trùng cặp HS-GS với lớp đang mở khác (khác môn, khác lịch).
+    CHECK(service.create(makeClass("LH903", "SV900", "GS901", TutoringClass::OPEN, "10 - Anh", "T4"), error));
+    CHECK(!service.unlockClass("LH901", error));
+    CHECK(classes.size() == 1 && classes[0]->getClassID() == "LH903");
+    CHECK(service.lockClass("LH903", error));
+
+    // 3. Học sinh và gia sư đều đang khóa vẫn mở lại được nếu không xung đột.
+    student.setIsLocked(true);
+    tutorA->setIsAvailable(false);
+    CHECK(FileManager::saveAll(students, tutors, classes));
+    CHECK(service.unlockClass("LH901", error));
+    CHECK(classes.size() == 1 && student.getIsLocked() && !tutorA->getIsAvailable());
+    CHECK(service.lockClass("LH901", error));
+
+    // 4. Học sinh lên khối mà chưa có mốc gradeYear và gia sư không dạy khối mới => chặn mở khóa.
+    student.setGrade("11");
+    student.setGradeYear(0);
+    CHECK(FileManager::saveAll(students, tutors, classes));
+    CHECK(!service.unlockClass("LH901", error));
+    CHECK(classes.empty());
+
+    // 5. FileManager::saveAll trực tiếp chặn xóa mềm hồ sơ còn được lớp khóa tham chiếu.
+    Trash::Change removeStudent{Trash::Kind::Student, "SV900", student.toString()};
+    Trash::Change removeTutor{Trash::Kind::Tutor, "GS901", tutorA->toString()};
+    CHECK(!FileManager::saveAll(students, tutors, classes, &removeStudent));
+    CHECK(!FileManager::saveAll(students, tutors, classes, &removeTutor));
+
+    for (auto* item : classes) delete item;
+    for (auto* item : tutors) delete item;
+    FileManager::setDataDirectory("");
+    fs::remove_all(dir);
+}
+
 int main() {
     cout << "=== Backend tests ===" << endl;
     testVector();
@@ -3393,6 +3536,7 @@ int main() {
     testSha256();
     testMatching();
     testAreaAndHourMatching();
+    testStudentAvailabilityMinimums();
     testTimedBookings();
     testStrictGradeMatching();
     testRankedCandidateChoice();
@@ -3415,6 +3559,7 @@ int main() {
     testSoftDeleteAndRestore();
     testCompletedClassContractMigration();
     testUnlockAfterProfileChanges();
+    testUnlockConflictAndGradeGuards();
     testReferencedIdsStayReserved();
     testSchoolYearPromotion();
     testTutorGradeCatchupAndAvailability();

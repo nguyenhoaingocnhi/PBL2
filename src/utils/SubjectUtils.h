@@ -71,6 +71,15 @@ inline bool containsAll(const Vector<string>& subjects, const Vector<string>& re
     return true;
 }
 
+inline size_t minimumAvailabilityWindows(const Vector<string>& subjects) {
+    Vector<string> unique;
+    for (const auto& subject : subjects) {
+        const auto key = canonical(subject);
+        if (!key.empty() && !contains(unique, key)) unique.push_back(key);
+    }
+    return unique.size() * 2;
+}
+
 inline Vector<string> parseClassSubjects(string title) {
     string text = TextUtils::normalize(title);
     // Tên lớp cũ có thể ghi "10 - Toán, Lý" hoặc "Toán lớp 10".

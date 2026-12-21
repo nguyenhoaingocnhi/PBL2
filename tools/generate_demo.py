@@ -42,7 +42,21 @@ def day(value):
 
 
 def timetable(hours):
-    return ",".join(f"{DAYS[i]} {hours[i]}" for i in sorted(hours))
+    return ",".join(
+        f"{DAYS[i]} {slot}"
+        for i in sorted(hours)
+        for slot in (hours[i] if isinstance(hours[i], list) else [hours[i]])
+    )
+
+
+def clock_minutes(value):
+    hour, minute = map(int, value.split(":"))
+    return hour * 60 + minute
+
+
+def overlaps(first, second):
+    return clock_minutes(first[0]) < clock_minutes(second[1]) and \
+        clock_minutes(second[0]) < clock_minutes(first[1])
 
 
 def subject_names(courses):
@@ -161,9 +175,28 @@ def make_students(rng, person, teachers):
                 teacher.busy.update(hours)
                 teacher.current += 1
 
-            available = hours.copy()
+            available = {i: [slot] for i, slot in hours.items()}
             for i in rng.sample(sorted(set(range(7)) - hours.keys()), rng.randint(1, 2)):
-                available[i] = lesson_time(rng, i, grade)
+                available.setdefault(i, []).append(lesson_time(rng, i, grade))
+            windows = (("06:00", "07:30"), ("08:00", "09:30"), ("10:00", "11:30"),
+                       ("13:00", "14:30"), ("15:00", "16:30"), ("17:00", "18:30"),
+                       ("19:00", "20:30"), ("21:00", "22:30"))
+            required = 2 * len(courses)
+            for i in range(7):
+                for start, end in windows:
+                    if sum(len(slots) for slots in available.values()) >= required:
+                        break
+                    candidate = f"{start}-{end}"
+                    if any(overlaps((start, end), tuple(existing.split("-")))
+                           for existing in available.get(i, [])):
+                        continue
+                    available.setdefault(i, []).append(candidate)
+                if sum(len(slots) for slots in available.values()) >= required:
+                    break
+            if sum(len(slots) for slots in available.values()) < required:
+                raise RuntimeError("Không đủ khung giờ rảnh để tạo hồ sơ học sinh mẫu")
+            for slots in available.values():
+                slots.sort(key=lambda slot: clock_minutes(slot.split("-")[0]))
             key = f"SV{keys.pop():03}"
             area = rng.choice(teacher.areas)
             level = rng.choice(("Trung bình", "Khá", "Giỏi", "Khá", "Xuất sắc"))

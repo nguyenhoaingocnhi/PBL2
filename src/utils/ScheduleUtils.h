@@ -22,15 +22,14 @@ string canonical(string day);
 bool validDay(string day);
 bool contains(const Vector<string>& days, string day);
 
-// Mỗi ngày có tối đa một buổi, ví dụ "T2 18:00-20:00,T4,CN 08:30-10:00".
-// Trả về danh sách rỗng nếu lịch trống hoặc sai định dạng.
+// Lịch lớp có tối đa một buổi mỗi ngày.
 Vector<Slot> parseSlots(string text);
-// Kết quả tìm kiếm có thể chứa nhiều khoảng trống trong cùng một ngày.
-// Khi lưu lịch của một lớp vẫn phải dùng parseSlots.
+// Lịch rảnh có thể chứa nhiều khung trong cùng một ngày.
 Vector<Slot> parseWindows(string text);
 string formatSlot(Slot slot);
 Vector<string> parse(string text);
 bool valid(string value, bool mayBeEmpty = true);
+bool validAvailability(string value, bool mayBeEmpty = true);
 bool validLessonDurations(string schedule, string previous = {});
 
 Vector<Slot> commonSlots(string left, string right);

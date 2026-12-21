@@ -375,7 +375,7 @@ void ContractPage::renderTables(bool firstPage) {
         id->setData(Qt::UserRole, value(c.id));
         table_->setItem(row, 0, id);
         auto* cls = classForDisplay(c);
-        table_->setCellWidget(row, 0, cell(value(c.id), value(c.issuedDate), BLUE));
+        table_->setCellWidget(row, 0, cell(value(c.id), QString(), BLUE));
         auto classLabel = value(c.referenceId);
         classLabel += lockedClasses_.contains(classLabel) ? " · Đã khóa" : " · Đang mở";
         table_->setCellWidget(row, 1, cell(classLabel, cls ? classSubjects(*cls) : QString()));
@@ -666,8 +666,12 @@ QString ContractPage::contractHtml(const ContractRecord& record) {
         "td,th{border:1px solid #CBD8EB;padding:6px;}"
         "th{text-align:left;background:#EAF1FF;}"
         "</style></head><body><h1>Hợp đồng lớp học</h1>";
-    html += "<p align='center'><b>" + value(record.id).toHtmlEscaped() + "</b> · " +
-            value(record.issuedDate).toHtmlEscaped() + " · " + states[record.active ? 1 : 2] + "</p>";
+    html += "<table width='100%'><tr>"
+            "<td width='50%' align='right' style='border:none;padding:2px 8px;'><b>" +
+            value(record.id).toHtmlEscaped() +
+            "</b></td><td width='50%' align='left' style='border:none;padding:2px 8px;'>" +
+            value(record.issuedDate).toHtmlEscaped() + " · " + states[record.active ? 1 : 2] +
+            "</td></tr></table>";
 
     auto row = [&](QString title, QString text) {
         html += "<tr><th width='34%'>" + title + "</th><td>" + text.toHtmlEscaped() + "</td></tr>";

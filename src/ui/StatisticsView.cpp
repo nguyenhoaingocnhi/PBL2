@@ -1,5 +1,6 @@
 #include "StatisticsView.h"
 
+#include "ClassService.h"
 #include "ContractPage.h"
 #include "ManagementUi.h"
 #include "Student.h"
@@ -514,10 +515,12 @@ StatisticsView::StatisticsView(QWidget* parent) : QWidget(parent) {
     }));
     const QString lockedColor = "#FA6282";
     students_ = new StateCard("Học sinh", "users", {
-        {STUDENT_MATCHED, royal}, {STUDENT_NEEDS_TUTOR, cyan}, {STUDENT_LOCKED, lockedColor}
+        {STUDENT_MATCHED, royal}, {STUDENT_NEEDS_TUTOR, cyan},
+        {STUDENT_NO_SCHEDULE, violet}, {STUDENT_LOCKED, lockedColor}
     });
     tutors_ = new StateCard("Gia sư", "graduation-cap", {
-        {TUTOR_READY, violet}, {TUTOR_LOCKED, lockedColor}, {TUTOR_UNAVAILABLE, amber, true}
+        {TUTOR_READY, violet}, {TUTOR_LOCKED, lockedColor},
+        {TUTOR_UNAVAILABLE, amber, true}
     });
     classes_ = new StateCard("Lớp học", "book-open", {
         {TutoringClass::OPEN, green}, {CLASS_LOCKED, lockedColor}
@@ -551,8 +554,11 @@ void StatisticsView::refresh(Vector<Student*>& students, Vector<Tutor*>& tutors,
     QDate first = QDate(today.year(), today.month(), 1).addMonths(-11);
     const int open = static_cast<int>(classes.size());
     int matched = 0;
+    int unmatched = 0;
+    int noSchedule = 0;
     int studentCount = 0;
     int lockedTutors = 0;
+    ClassService assignments(students, tutors, classes);
     QVector<int> grades(12), starts(12);
     SubjectCounts subjects;
     for (auto* student : students) {
@@ -560,7 +566,14 @@ void StatisticsView::refresh(Vector<Student*>& students, Vector<Tutor*>& tutors,
         if (grade >= 1 && grade <= 12) ++grades[grade - 1];
         if (student->getIsLocked()) continue;
         ++studentCount;
-        if (student->getIsMatched()) ++matched;
+        if (student->getIsMatched()) {
+            ++matched;
+        } else if (!assignments.unmatchedSubjects(*student).empty() &&
+                   assignments.studentFreeSlots(*student).empty()) {
+            ++noSchedule;
+        } else {
+            ++unmatched;
+        }
         subjects.count(student->getNeedSubjects(), subjects.students);
     }
     for (auto* tutor : tutors) {
@@ -580,7 +593,7 @@ void StatisticsView::refresh(Vector<Student*>& students, Vector<Tutor*>& tutors,
     monthlyPaid_->setText(money(paid));
     const int lockedStudents = static_cast<int>(students.size()) - studentCount;
     const int unavailable = static_cast<int>(tutors.size()) - receivingTutors - lockedTutors;
-    students_->setCounts({matched, studentCount - matched, lockedStudents});
+    students_->setCounts({matched, unmatched, noSchedule, lockedStudents});
     tutors_->setCounts({receivingTutors, lockedTutors, unavailable});
     classes_->setCounts({open, lockedClassCount});
     int active = contractPage ? contractPage->activeContractCount() : 0;

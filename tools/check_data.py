@@ -39,8 +39,8 @@ def minutes(clock):
     return hour * 60 + minute
 
 
-def schedule(text):
-    # Hồ sơ chỉ ghi thứ thì rảnh cả ngày. Lớp chỉ ghi thứ thì giữ cả ngày.
+def schedule_windows(text, allow_multiple):
+    # Hồ sơ có thể ghi nhiều khoảng một thứ; lịch lớp vẫn chỉ có một buổi mỗi thứ.
     result = {}
     if not text:
         return result
@@ -52,21 +52,40 @@ def schedule(text):
         day, start, end = m.groups()
         if day in ("t8", "chu nhat"):
             day = "cn"
-        if day in result or (start and start >= end):
+        window = (minutes(start or "00:00"), minutes(end or "23:59"), bool(start))
+        if (not allow_multiple and day in result) or (start and start >= end):
             raise ValueError("Lặp ngày hoặc giờ kết thúc không sau giờ bắt đầu")
-        result[day] = (minutes(start or "00:00"), minutes(end or "23:59"), bool(start))
+        for previous in result.get(day, []):
+            if window[0] < previous[1] and previous[0] < window[1]:
+                raise ValueError("Các khung rảnh trong cùng ngày bị trùng")
+        result.setdefault(day, []).append(window)
     return result
+
+
+def schedule(text):
+    return {day: windows[0] for day, windows in schedule_windows(text, False).items()}
 
 
 def free_days(availability, booked):
     """Đếm ngày còn một khoảng trống liên tục đủ cho một buổi học."""
     count = 0
-    for day, (cursor, end, _) in availability.items():
-        for start, finish, _ in sorted(booked.get(day, [])):
-            if start >= end or start - cursor >= MIN_LESSON_MINUTES:
+    for day, windows in availability.items():
+        day_free = False
+        for begin, end, _ in windows:
+            cursor = begin
+            for start, finish, _ in sorted(booked.get(day, [])):
+                if start >= end or cursor >= end:
+                    break
+                if finish <= cursor:
+                    continue
+                if start - cursor >= MIN_LESSON_MINUTES:
+                    day_free = True
+                    break
+                cursor = max(cursor, finish)
+            if day_free or end - cursor >= MIN_LESSON_MINUTES:
+                day_free = True
                 break
-            cursor = max(cursor, finish)
-        count += end - cursor >= MIN_LESSON_MINUTES
+        count += day_free
     return count
 
 
@@ -206,7 +225,12 @@ class Audit:
                              for a in (areas.split(",") if not student else [areas])):
                 self.problem(key, "Khu vực không hợp lệ")
             try:
-                availability[key] = schedule(row[8 if student else 11])
+                availability[key] = schedule_windows(row[8 if student else 11], student)
+                if student and not removed:
+                    window_count = sum(len(windows) for windows in availability[key].values())
+                    minimum = 2 * len(needs[key])
+                    if window_count < minimum:
+                        self.problem(key, f"Cần tối thiểu {minimum} khung rảnh cho các môn đã đăng ký")
                 fees[key] = number(row[11 if student else 10])
                 birth = parse_date(row[5])
                 if not student:
@@ -294,10 +318,11 @@ class Audit:
                 self.problem(key, f"Vượt ngân sách {sid}", warning=not self.demo)
             for person in (sid, tid):
                 for day, (begin, end, timed) in slots.items():
-                    window = availability.get(person, {}).get(day)
-                    if not window or (timed and (begin < window[0] or end > window[1])):
+                    windows = availability.get(person, {}).get(day, [])
+                    fits = any(begin >= window[0] and end <= window[1] for window in windows) if timed else bool(windows)
+                    if not windows or not fits:
                         self.problem(key, f"Ngoài lịch rảnh {person} ({day.upper()})", warning=not self.demo)
-                    elif window[2] and not timed:
+                    elif not timed and all(window[2] for window in windows):
                         self.problem(key, f"Chưa ghi giờ cụ thể ({day.upper()})", warning=True)
                     for a, b, other in booked[person][day]:
                         if begin < b and a < end:
@@ -317,12 +342,15 @@ class Audit:
             enrolled[sid].update(taught)
             roster[tid].add(sid)
 
-        full = available = 0
+        full = available = no_schedule = 0
         for sid, s in students.items():
             covered = sid not in locked_students and bool(needs[sid]) and needs[sid] <= enrolled[sid]
             full += covered
             if (s[13] == "true") != covered:
                 self.problem(sid, f"Trạng thái ghép đủ môn phải là {str(covered).lower()}")
+            if sid not in locked_students and not covered and not free_days(
+                    availability.get(sid, {}), booked[sid]):
+                no_schedule += 1
         for tid, t in tutors.items():
             count = len(roster[tid])
             if t[14] != str(count):
@@ -332,8 +360,9 @@ class Audit:
             if t[13] == "true" and count < CAPACITY and fees.get(tid) and needs[tid] and grades[tid] <= GRADES:
                 free = free_days(availability.get(tid, {}), booked[tid])
                 available += free > 0
-        waiting = len(students) - full - len(locked_students)
-        print(f"{len(students)} học sinh · Đã ghép đủ {full} · Cần ghép {waiting} · Đã khóa {len(locked_students)}")
+        waiting = len(students) - full - len(locked_students) - no_schedule
+        print(f"{len(students)} học sinh · Đã ghép đủ {full} · Cần ghép {waiting} · "
+              f"Hết lịch rảnh {no_schedule} · Đã khóa {len(locked_students)}")
         locked = sum(row[13] == "false" for row in tutors.values())
         print(f"{len(tutors)} gia sư · Sẵn sàng {available} · Đã khóa {locked}")
         unscheduled = [key for key, row in classes.items() if not row[4]]
@@ -377,11 +406,14 @@ class Audit:
                 if not fees.get(tid) or (fees.get(sid) and fees[tid] > fees[sid]):
                     continue
                 shared, occupied = {}, {}
-                for day, (start, end, _) in availability.get(sid, {}).items():
-                    slot = availability.get(tid, {}).get(day)
-                    if slot:
-                        shared[day] = (max(start, slot[0]), min(end, slot[1]), True)
-                        occupied[day] = booked[sid][day] + booked[tid][day]
+                for day, student_windows in availability.get(sid, {}).items():
+                    for student_window in student_windows:
+                        for tutor_window in availability.get(tid, {}).get(day, []):
+                            start = max(student_window[0], tutor_window[0])
+                            end = min(student_window[1], tutor_window[1])
+                            if start < end:
+                                shared.setdefault(day, []).append((start, end, True))
+                                occupied[day] = booked[sid][day] + booked[tid][day]
                 if free_days(shared, occupied):
                     break
             else:

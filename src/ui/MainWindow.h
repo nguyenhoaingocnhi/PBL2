@@ -52,6 +52,7 @@ private:
     // Rebuilt from ClassService after every change. All views use the same snapshot.
     int fullyMatchedStudents = 0;
     int lockedStudents = 0;
+    int studentsWithoutSchedule = 0;
     int lockedTutors = 0;
     QMap<QString, QString> tutorRestrictions;
     int receivingTutors() {
@@ -117,6 +118,7 @@ private:
     QLabel* stuSumMatched = nullptr;
     QLabel* stuSumUnmatched = nullptr;
     QLabel* stuSumLocked = nullptr;
+    QLabel* stuSumNoSchedule = nullptr;
     QLabel* stuSumAvgBudget = nullptr;
     // Tab trạng thái
     QVector<QPushButton*> stuTabs, tutorTabs, classTabs;

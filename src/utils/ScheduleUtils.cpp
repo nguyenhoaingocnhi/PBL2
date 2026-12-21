@@ -124,6 +124,21 @@ bool valid(string value, bool mayBeEmpty) {
     return TextUtils::trim(value).empty() ? mayBeEmpty : !parseSlots(value).empty();
 }
 
+bool validAvailability(string value, bool mayBeEmpty) {
+    if (TextUtils::trim(value).empty()) return mayBeEmpty;
+    auto windows = parseWindows(value);
+    if (windows.empty()) return false;
+    for (size_t i = 0; i < windows.size(); ++i) {
+        for (size_t j = i + 1; j < windows.size(); ++j) {
+            if (windows[i].day == windows[j].day &&
+                windows[i].start < windows[j].end && windows[j].start < windows[i].end) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 bool validLessonDurations(string schedule, string previous) {
     auto lessons = parseSlots(schedule);
     if (lessons.empty()) return TextUtils::trim(schedule).empty();
@@ -140,16 +155,15 @@ bool validLessonDurations(string schedule, string previous) {
 
 Vector<Slot> commonSlots(string left, string right) {
     Vector<Slot> result;
-    auto rightSlots = parseSlots(right);
-    for (auto& first : parseSlots(left)) {
-        auto* second = findDay(rightSlots, first.day);
-        if (!second) {
-            continue;
-        }
-        int start = max(first.start, second->start);
-        int end = min(first.end, second->end);
-        if (start < end) {
-            result.push_back({first.day, start, end, first.hasTime || second->hasTime});
+    auto rightSlots = parseWindows(right);
+    for (auto& first : parseWindows(left)) {
+        for (auto& second : rightSlots) {
+            if (first.day != second.day) continue;
+            int start = max(first.start, second.start);
+            int end = min(first.end, second.end);
+            if (start < end) {
+                result.push_back({first.day, start, end, first.hasTime || second.hasTime});
+            }
         }
     }
     return result;
