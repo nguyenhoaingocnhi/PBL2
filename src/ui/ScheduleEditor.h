@@ -10,7 +10,7 @@
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
-#include <QLineEdit>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScreen>
 #include <QScrollArea>
@@ -32,8 +32,14 @@ public:
           allowMultipleRanges_(allowMultipleRanges) {
         auto* layout = new QHBoxLayout(this);
         layout->setContentsMargins(0, 0, 0, 0);
-        preview_ = new QLineEdit(this);
+        preview_ = new QPlainTextEdit(this);
         preview_->setReadOnly(true);
+        preview_->setTabChangesFocus(true);
+        preview_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        preview_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        preview_->setStyleSheet("QPlainTextEdit{background:#FFFFFF;color:#0F1E4A;border:1px solid #D9E1F6;"
+                                "border-radius:8px;padding:2px 5px;font-size:13px;}"
+                                "QPlainTextEdit:focus{border-color:#2959DA;}");
         preview_->setPlaceholderText("Chưa chọn lịch");
         preview_->setAccessibleName("Ngày và giờ học");
         updatePreview();
@@ -49,7 +55,7 @@ public:
     }
 
     QString text() { return schedule_; }
-    QLineEdit* preview() { return preview_; }
+    QPlainTextEdit* preview() { return preview_; }
 
     // Gợi ý một buổi 90 phút để tránh đặt hết buổi hoặc cả ngày khi hai bên rảnh lâu.
     static string suggestLesson(string window, QDateTime now = QDateTime::currentDateTime()) {
@@ -113,7 +119,7 @@ public:
 private:
     QString schedule_;
     const string original_;
-    QLineEdit* preview_;
+    QPlainTextEdit* preview_;
     bool restricted_ = false;
     bool allowMultipleRanges_ = false;
     Vector<ScheduleUtils::Slot> allowed_;
@@ -155,9 +161,11 @@ private:
     }
 
     void updatePreview() {
-        preview_->setText(summary(schedule_));
-        preview_->setCursorPosition(0);
-        preview_->setAccessibleDescription(preview_->text());
+        const auto lines = summary(schedule_).split(" · ");
+        preview_->setFixedHeight(17 + qBound(1, int(lines.size()), 4) * 18);
+        preview_->setPlainText(lines.join('\n'));
+        preview_->moveCursor(QTextCursor::Start);
+        preview_->setAccessibleDescription(preview_->toPlainText());
     }
 
     void editSchedule() {
@@ -273,7 +281,7 @@ private:
             if (restricted_ && !window) continue;
             QString name = i == 6 ? QString("Chủ nhật") : QString("Thứ %1").arg(i + 2);
             DayRow row{key, new QCheckBox(name, body), new QCheckBox(body),
-                       new QTimeEdit(QTime(18, 0), body), new QTimeEdit(QTime(20, 0), body)};
+                       new QTimeEdit(QTime(18, 0), body), new QTimeEdit(QTime(20, 0), body), false, {}, nullptr, -1};
             QString suffix = QString::fromStdString(key);
             row.day->setObjectName("day_" + suffix);
             row.timed->setObjectName("timed_" + suffix);
@@ -470,8 +478,8 @@ private:
         auto* layout = new QVBoxLayout(&dialog);
         layout->setContentsMargins(20, 18, 20, 18);
         layout->setSpacing(10);
-        auto* hint = new QLabel("Có thể thêm nhiều khung giờ trong cùng một ngày. "
-                                "Mỗi môn cần tối thiểu 2 khung rảnh.");
+        auto* hint = new QLabel("Có thể chọn nhiều khung cùng ngày hoặc đánh dấu Cả ngày. "
+                                "Khi tạo hồ sơ, mỗi môn cần 2 khung rảnh từ 60 phút.");
         hint->setWordWrap(true);
         layout->addWidget(hint);
 
@@ -524,7 +532,9 @@ private:
             const auto joined = values().join(',');
             const bool valid = ScheduleUtils::validAvailability(joined.toStdString());
             error->setStyleSheet(valid ? "color:#4A587F;" : "color:#C62848;");
-            error->setText(valid ? QString("%1 khung rảnh đã chọn.").arg(rows.size())
+            const auto windows = ScheduleUtils::parseWindows(joined.toStdString());
+            error->setText(valid ? QString("%1/%2 khung đủ 60 phút.")
+                                     .arg(ScheduleUtils::freeSlots(windows, {}).size()).arg(rows.size())
                                  : "Khung giờ bị trùng, sai ngày hoặc giờ kết thúc không sau giờ bắt đầu.");
             apply->setEnabled(valid);
         };

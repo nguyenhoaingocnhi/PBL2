@@ -101,12 +101,12 @@ check(all(f'{name} = "{label}"' in management_header for name, label in status_l
       'management pages share the student, tutor, class and contract status labels')
 check(all(token in main for token in ('STUDENT_MATCHED', 'STUDENT_NEEDS_TUTOR',
                                      'STUDENT_LOCKED', 'STUDENT_NO_SCHEDULE')) and
-      'TUTOR_FILTERS{"Tất cả", TUTOR_READY, TUTOR_LOCKED, TUTOR_UNAVAILABLE}' in main and
+      re.search(r'TUTOR_FILTERS\{\s*"Tất cả", TUTOR_READY, TUTOR_LOCKED, TUTOR_UNAVAILABLE\s*\}', main) and
       'service.tutorBlockReason' in method('refreshAll') and
       'unmatchedSubjects' in method('updateMatchingStudentReqs') and
       all('fullyMatchedStudents' in method(fn) and 'receivingTutors()' in method(fn)
           for fn in ('refreshDashboardMetrics', 'refreshOverviewWidgets')) and
-      'receivingTutors()' in method('refreshStatisticsMetrics') and 'student->getIsMatched()' in stats,
+      'receivingTutors()' in method('refreshStatisticsMetrics') and 'state == ClassService::StudentState::Matched' in stats,
       'student and tutor filters distinguish manual locks and unavailable tutors while counts track actual availability')
 student_rows = method('populateStudentTable')
 tutor_rows = method('populateTutorTable')
@@ -138,18 +138,22 @@ check(all(token not in profile for token in ('studentLocked', 'Khóa ghép lớp
       and 'setIsLocked(' not in profile + student_edit,
       'student forms omit the lock checkbox and reminder and preserve the saved lock on edit')
 check('const bool locking = !s->getIsLocked();' in student_rows
-      and 'proposed.setIsLocked(locking)' in student_rows
-      and 'locked ? STUDENT_LOCKED' in student_rows
-      and 'state != statusFilter' in student_rows
-      and 'getIsLocked() ? STUDENT_LOCKED' in method('onViewStudent'),
+      and '.setStudentLocked(*s, locking, error)' in student_rows
+      and 'state == StudentState::Locked' in student_rows
+      and 'static_cast<int>(state) != statusFilter' in student_rows
+      and all('STUDENT_FILTERS.at(' in view and 'studentStates.value(s)' in view
+              for view in (student_rows, method('onViewStudent'))),
       'student lock is controlled from the table and shown in filters and details')
 check('student->getIsLocked() || student->getIsMatched()' in refresh
-      and 'if (student->getIsLocked()) ++lockedStudents' in refresh
-      and 'else if (student->getIsMatched()) ++fullyMatchedStudents' in refresh
+      and 'case StudentState::Locked: ++lockedStudents' in refresh
+      and 'case StudentState::Matched: ++fullyMatchedStudents' in refresh
       and 'totalS - matched - lockedStudents - studentsWithoutSchedule' in method('refreshOverviewWidgets')
       and 'totalS - lockedStudents' in method('refreshDashboardMetrics')
-      and 'studentFreeSlots(*s).empty()' in student_rows
-      and 'if (student->getIsLocked()) continue;' in stats,
+      and 'case StudentState::NoSchedule: ++studentsWithoutSchedule' in refresh
+      and 'service.studentState(*student)' in refresh
+      and 'participating - matched - studentsWithoutSchedule' in method('refreshDashboardMetrics')
+      and 'assignments.studentState(*student)' in stats
+      and 'if (state == ClassService::StudentState::Locked) continue;' in stats,
       'locked students are counted separately and excluded from matching and demand statistics')
 tutor_edit = re.search(r'if \(editing\)\s*\{\s*tutorLocked = new QCheckBox\(.*?\n\s*\}', profile, re.S)
 check(tutor_edit and profile.count('new QCheckBox("Khóa nhận lớp mới"') == 1
@@ -164,7 +168,7 @@ check('tutorLocked->setChecked(!draft.getIsAvailable())' in tutor_edit.group()
       and 'amount->text().toLongLong() > 0' in profile
       and 'schedule->text().isEmpty() ? "Chọn ngày và giờ rảnh để nhận lớp."' in profile
       and 'tutorStatus"' not in profile and 'if (!tutor.getIsAvailable()) return Locked;' in main
-      and 'proposed.setIsAvailable(!locking)' in tutor_rows,
+      and '.setTutorLocked(*t, locking, error)' in tutor_rows,
       'new tutors require availability and existing tutors can be locked in the editor or the table')
 lock_button = body(management, 'profileLockButton')
 check('QIcon lockActionIcon(' in management and 'lockButton = new QPushButton(parent)' in lock_button
@@ -176,14 +180,14 @@ check('QIcon lockActionIcon(' in management and 'lockButton = new QPushButton(pa
 for role, rows in [('Student', student_rows), ('Tutor', tutor_rows)]:
     check(f'profileLockButton(actW, locked, "toggle{role}Availability"' in rows
           and 'actL->addWidget(lockButton)' in rows and 'connect(lockButton,' in rows
-          and f'.update{role}(' in rows and 'refreshAll()' in rows,
+          and f'.set{role}Locked(' in rows and 'refreshAll()' in rows,
           f'{role} table uses the shared lock button, persists the change and refreshes the views')
 check('setTabCounts(tutorTabs, {totalT, avail, lockedTutors, unavailable});' in main
       and 'total - avail - lockedTutors' in method('refreshTutorSummary')
       and 'totalT - avail - lockedTutors' in method('refreshDashboardMetrics')
       and 'TUTOR_FILTERS[' not in main and 'tutorStateLabel(state)' in tutor_rows
       and '"LÝ DO"' in method('createTutorPage')
-      and 'tutorTable->setColumnHidden(9, !hasBlocked)' in tutor_rows
+      and 'setColumnAvailable(9, hasBlocked)' in tutor_rows and 'unavailableColumns.contains(column)' in management
       and 'onDeleteTutor' not in main and '"trash-2"' not in tutor_rows
       and re.findall(r'actL->addWidget\((\w+)\)', tutor_rows) == ['btnView', 'btnEdit', 'lockButton'],
       'tutors have four filters, conditional reason column, and icon actions for viewing, editing and locking or unlocking')
@@ -197,7 +201,8 @@ check('new ScheduleEditor(' in profile and 'scheduleInputError(' in profile and
       'editAvailabilitySchedule()' in schedule and 'validAvailability(joined.toStdString())' in schedule,
       'profile schedules use the shared picker with live range validation')
 check('minimumAvailabilityWindows(selected)' in profile and 'if (!editing' in profile
-      and 'parseWindows(schedule->text().toStdString()).size()' in profile
+      and 'parseWindows(schedule->text().toStdString())' in profile
+      and 'ScheduleUtils::freeSlots(windows, {}).size()' in profile and 'usable < minimumWindows' in profile
       and '2 khung/môn' in profile,
       'new students require two schedule windows per distinct subject')
 check('service.studentFreeSlots(*s)' in method('updateMatchingStudentReqs')
@@ -269,7 +274,7 @@ for group, title, states, counts in (
          'receivingTutors, lockedTutors, unavailable'),
         ('classes', 'Lớp học', ['TutoringClass::OPEN', 'CLASS_LOCKED'], 'open, lockedClassCount'),
         ('contracts', 'Hợp đồng', ['CONTRACT_ACTIVE', 'CONTRACT_CANCELLED'],
-         'active, contractPage ? contractPage->contractCount() - active : 0')):
+         'active, contractPage->contractCount() - active')):
     start = charts.index(f'{group}_ = new StateCard("{title}"')
     legend = charts[start:charts.index('});', start)]
     check(re.findall(r'\{([\w:]+),', legend) == states
@@ -279,7 +284,7 @@ check('accumulate(counts.begin(), counts.end(), 0)' in stats and 'ring_->setCoun
       and '100LL * counts[i] / total' in stats and 'max_element(remainders.begin(), remainders.end())' in stats,
       'ring totals include every state and rounded percentages account for the remaining points')
 check('students.size()) - studentCount' in totals
-      and totals.index('++grades[grade - 1]') < totals.index('if (student->getIsLocked()) continue;')
+      and totals.index('++grades[grade - 1]') < totals.index('if (state == ClassService::StudentState::Locked) continue;')
       < totals.index('++studentCount') < totals.index('subjects.count(student->getNeedSubjects()')
       and '100.0 * matched / studentCount' in totals,
       'student rings and grade counts include locked profiles while demand and match rate exclude them')
@@ -352,7 +357,7 @@ check('textCell(3, classGrade(item)' in method('setClassRow')
       and 'new ProfileNameCell(toQ(s->getFullName()), toQ(s->getPhone()))' in method('populateStudentTable'),
       'class rows separate grade and subject and student names are shown without initial circles')
 check('studentTable->setCellWidget(row, 3, profileText(subjects, BLUE, true))' in method('populateStudentTable')
-      and 'state == 2 || state == 4' in method('populateStudentTable')
+      and 'state == StudentState::NeedsTutor || state == StudentState::NoSchedule' in method('populateStudentTable')
       and 'joinStrings(remaining)' in method('populateStudentTable')
       and 'matchesSearch(subjects, subjectFilter)' in method('populateStudentTable')
       and 'tutorTable->setCellWidget(row, 3, profileText(joinStrings(' in method('populateTutorTable'),
@@ -374,6 +379,10 @@ check('confirmClassUnlock' not in main and 'ClassUnlockOptions' not in main
 check('ContractService::classContractId(id)' in toggle and 'UiFeedback::notify(' in toggle
       and 'Hợp đồng %2 có hiệu lực.' in toggle and 'Hợp đồng %2 đã hủy.' in toggle,
       'a non-modal success message shows the linked contract and its new status')
+check('dashboardAllClasses' in method('createDashboardPage') and 'switchPage(4)' in method('createDashboardPage')
+      and '"classWarning"' in details
+      and all(old not in main + dialogs for old in ('reviewClasses', 'reviewClassList', 'showClassReview')),
+      'the dashboard opens classes directly and the editor shows warnings inline')
 check('countDuplicateAssignments(' not in main and '!brokenReferences && !invalidClasses' in main
       and 'ledger.ensureClassContracts(error)' in main,
       'startup protects against damaged records while allowing earlier assignments to resume')
@@ -459,7 +468,8 @@ check('adminToday' in main and 'refreshDate()' in main and
 default_no = re.compile(r'QMessageBox::Yes\s*\|\s*QMessageBox::No,\s*QMessageBox::No\)')
 legacy = body(dialogs, 'MainWindow::showLegacyRecords')
 has_legacy = body(dialogs, 'MainWindow::hasLegacyRecords')
-check(all(default_no.search(section) for section in (void_payment, legacy)),
+check(default_no.search(legacy) and 'confirm.setDefaultButton(QMessageBox::No)' in void_payment
+      and 'confirm.button(QMessageBox::No)->setText("Giữ phiếu")' in void_payment,
       'receipt cancellation and legacy recovery default to No')
 check(all(f'next{role}Id(' in method(f'onAdd{role}') for role in ('Student', 'Tutor')),
       'profile IDs are allocated by the service')

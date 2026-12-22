@@ -19,6 +19,7 @@ inline void notify(QWidget* origin, QString message, bool success = true) {
         toast = new QLabel(host);
         toast->setObjectName(QStringLiteral("tutorfFeedbackToast"));
         toast->setAttribute(Qt::WA_TransparentForMouseEvents);
+        toast->setTextFormat(Qt::PlainText);
         toast->setWordWrap(true);
         toast->setAlignment(Qt::AlignCenter);
     }
@@ -33,7 +34,7 @@ inline void notify(QWidget* origin, QString message, bool success = true) {
                          "font-size:12px;font-weight:600;}"));
     int width = qMin(420, qMax(250, host->width() - 48));
     toast->setFixedWidth(width);
-    toast->adjustSize();
+    toast->setFixedHeight(qMax(42, toast->heightForWidth(width)));
     toast->move(qMax(12, host->width() - toast->width() - 24),
                 qMax(12, host->height() - toast->height() - 24));
     toast->show();

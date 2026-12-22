@@ -21,6 +21,8 @@ public:
                  Vector<TutoringClass*>& classes, QWidget* parent = nullptr);
     void refresh();
     void openForClass(string classId);
+    bool ledgerAvailable() const { return loaded_; }
+    QString ledgerNotice() const { return notice_->text(); }
     int contractCount();
     int activeContractCount();
     int64_t totalPaid();
@@ -43,7 +45,8 @@ private:
     QString contractHtml(const ContractRecord& record);
     void exportPdf();
     static void saveContractPdf(QWidget* parent, const QString& id, const QString& html);
-    bool voidPayment(const ContractRecord& record, QWidget* parent);
+    bool voidPayment(const ContractRecord& record, QDialog* details);
+    void writeFailed(QDialog& dialog, const QString& title, const string& error, QDialog* details = nullptr);
     QWidget* rowActions(int row, const ContractRecord& record, int64_t paid);
     const ContractRecord* selected();
     QString studentLabel(const ContractRecord& record);
@@ -53,6 +56,11 @@ private:
     Vector<Tutor*>& tutors_;
     Vector<TutoringClass*>& classes_;
     ContractService service_;
+    bool loaded_ = false;
+    bool writable_ = false;
+    QLabel* notice_ = nullptr;
+    QFrame* searchPanel_ = nullptr;
+    QWidget* pager_ = nullptr;
     // Dùng khi tìm kiếm, xem và in hợp đồng của lớp đã khóa.
     QMap<QString, TutoringClass> lockedClasses_;
     QMap<QString, QString> archivedStudents_;
@@ -60,6 +68,7 @@ private:
     QTableWidget* table_ = nullptr;
     QComboBox* contractFilter_ = nullptr;
     QComboBox* classFilter_ = nullptr;
+    QComboBox* typeFilter_ = nullptr;
     QLineEdit* studentFilter_ = nullptr;
     QLineEdit* tutorFilter_ = nullptr;
     QComboBox* validity_ = nullptr;

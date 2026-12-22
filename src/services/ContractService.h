@@ -44,6 +44,8 @@ public:
     ContractService(Vector<Student*>& students, Vector<Tutor*>& tutors, Vector<TutoringClass*>& classes);
 
     bool reload(string& error);
+    // Dữ liệu cũ có thể xem để đối chiếu ngay cả khi chưa thể ghi an toàn.
+    string writeBlockReason() const;
     bool create(ContractRecord record, string& error);
     bool update(string id, ContractRecord record, string& error);
     bool remove(string id, string& error);

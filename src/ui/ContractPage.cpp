@@ -20,6 +20,7 @@
 #include <QPdfWriter>
 #include <QRegularExpression>
 #include <QScrollArea>
+#include <QSignalBlocker>
 #include <set>
 #include <QStyle>
 #include <QTextDocument>
@@ -35,6 +36,17 @@ QString money(int64_t n) { return QLocale(QLocale::Vietnamese, QLocale::Vietnam)
 constexpr auto dateFormat = "dd/MM/yyyy";
 constexpr int64_t maxAmount = ContractService::maxAmount;
 const QStringList states = {"Tất cả", CONTRACT_ACTIVE, CONTRACT_CANCELLED};
+
+QString contractType(const ContractRecord& record) {
+    if (record.type == "STUDENT") return "Học sinh";
+    if (record.type == "TUTOR") return "Gia sư";
+    return "Lớp học";
+}
+
+QString contractTitle(const ContractRecord& record) {
+    return record.type == "CLASS" ? QString("Hợp đồng lớp học")
+                                  : "Hợp đồng riêng · " + contractType(record);
+}
 
 TutoringClass* findClass(Vector<TutoringClass*>& classes, string id) {
     for (auto* item : classes) if (item->getClassID() == id) return item;
@@ -53,24 +65,28 @@ QWidget* validityBadge(bool active) {
                   : pillBadge(states[2], "#FEE2E2", "#BE3246", true);
 }
 
-QWidget* cell(QString first, QString second, QString color = TEXT_MAIN) {
+QWidget* cell(QString first, QString second, QString color = TEXT_MAIN, int* amountWidth = nullptr) {
     auto* widget = new QWidget;
     auto* box = new QVBoxLayout(widget);
     box->setContentsMargins(6, 3, 4, 3);
     box->setSpacing(3);
     box->addStretch();
-    for (auto* line : {label(first, 12, true, color), label(second, 11, false, TEXT_SUBTLE)}) {
-        line->setTextFormat(Qt::PlainText);
-        line->setWordWrap(true);
+    auto addLine = [&](QString text, int size, bool bold, QString ink) {
+        auto* line = label(text, size, bold, ink);
+        line->setWordWrap(!amountWidth);
         box->addWidget(line);
-    }
+    };
+    addLine(first, 12, true, color);
+    if (!second.isEmpty()) addLine(second, 11, false, TEXT_SUBTLE);
     box->addStretch();
+    // Mỗi số tiền nằm trọn trên một dòng. Bảng có thêm 6 px đệm mỗi bên ô.
+    if (amountWidth) *amountWidth = qMax(*amountWidth, widget->sizeHint().width() + 12);
     return widget;
 }
 
 QString editStyle() {
-    return "QDialog { background:#F4F7FF; } QLabel { color:#243962; } "
-           "QLineEdit,QComboBox,QDateEdit { background:white; color:#153568; border:1px solid #CFDBEF; "
+    return "QDialog { background:#F4F7FF; } QLabel { color:#243962; font-size:13px; } "
+           "QLineEdit,QComboBox,QDateEdit { background:white; color:#153568; font-size:13px; border:1px solid #CFDBEF; "
            "border-radius:7px; padding:8px; min-height:20px; } "
            "QLineEdit[invalid=\"true\"] {border:1px solid #C3314B;background:#FFF2F2;} "
            "QLineEdit:read-only,QComboBox:disabled {color:#4A587F;background:#E6EEFF;} "
@@ -150,14 +166,39 @@ ContractPage::ContractPage(Vector<Student*>& students, Vector<Tutor*>& tutors,
     top->setSpacing(12);
     top->addWidget(pageIcon("file-text"));
     top->addWidget(label("Quản lý hợp đồng", 24, true), 1);
+    auto* reload = new QPushButton("Làm mới", banner);
+    reload->setObjectName("contractRefresh");
+    styleBannerButton(reload);
+    setLucide(reload, "refresh-cw", Qt::white);
+    connect(reload, &QPushButton::clicked, this, [this] {
+        refresh();
+        emit ledgerChanged();
+    });
+    top->addWidget(reload);
     layout->addWidget(banner);
+
+    notice_ = label("", 13, true);
+    notice_->setObjectName("contractLedgerNotice");
+    notice_->setWordWrap(true);
+    notice_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    notice_->setStyleSheet("color:#8E420A;background:#FFF4D8;border:1px solid #FED58C;"
+                           "padding:10px 14px;border-radius:10px;font-size:13px;font-weight:600;");
+    layout->addWidget(notice_);
 
     auto* tiles = new QHBoxLayout;
     tiles->setSpacing(14);
-    tiles->addWidget(infoTileWithLabel("Tổng hợp đồng", total_, "0", "#4AA8FF"), 1);
-    tiles->addWidget(infoTileWithLabel(CONTRACT_ACTIVE, active_, "0", "#7C8CF0"), 1);
-    tiles->addWidget(infoTileWithLabel("Đã thu", collected_, "0 đ", "#17896B"), 1);
-    tiles->addWidget(infoTileWithLabel("Còn phải thu", outstanding_, "0 đ", "#F59E0B"), 1);
+    auto* countTile = infoTileWithLabel("Tổng hợp đồng", total_, "0", "#4AA8FF");
+    auto* activeTile = infoTileWithLabel(CONTRACT_ACTIVE, active_, "0", "#7C8CF0");
+    auto* paidTile = infoTileWithLabel("Đã thu", collected_, "0 đ", "#17896B");
+    auto* dueTile = infoTileWithLabel("Còn phải thu", outstanding_, "0 đ", "#F59E0B");
+    for (auto* tile : {countTile, activeTile, paidTile, dueTile}) {
+        tile->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
+        tiles->addWidget(tile, 1);
+    }
+    total_->setObjectName("contractTotal");
+    active_->setObjectName("contractActive");
+    collected_->setObjectName("contractCollected");
+    outstanding_->setObjectName("contractOutstanding");
     layout->addLayout(tiles);
 
     contractFilter_ = new QComboBox;
@@ -171,10 +212,11 @@ ContractPage::ContractPage(Vector<Student*>& students, Vector<Tutor*>& tutors,
     paymentFilter_ = new QComboBox;
     paymentFilter_->setObjectName("contractPaymentFilter");
     paymentFilter_->addItems({"Tất cả", "Chưa thu", "Thu một phần", "Đã thu đủ", "Chưa đặt phí"});
-    layout->addWidget(createSearchPanel({
+    searchPanel_ = createSearchPanel({
         {"Mã hợp đồng", contractFilter_}, {"Mã lớp", classFilter_},
         {"Học sinh", studentFilter_}, {"Gia sư", tutorFilter_}, {"Thanh toán", paymentFilter_}
-    }, [this] { renderTables(true); }, [this] { resetFilters(); }));
+    }, [this] { renderTables(true); }, [this] { resetFilters(); });
+    layout->addWidget(searchPanel_);
 
     validity_ = new QComboBox(content);
     validity_->setObjectName("contractStatus");
@@ -184,6 +226,18 @@ ContractPage::ContractPage(Vector<Student*>& students, Vector<Tutor*>& tutors,
     tabRow->setSpacing(10);
     tabs_ = statusTabs(tabRow, validity_, states);
     tabRow->addStretch();
+    typeFilter_ = new QComboBox(content);
+    typeFilter_->setObjectName("contractTypeFilter");
+    typeFilter_->setAccessibleName("Loại hợp đồng");
+    typeFilter_->addItem("Mọi loại hợp đồng", QString());
+    typeFilter_->addItem("Lớp học", "CLASS");
+    typeFilter_->addItem("Hợp đồng riêng · Học sinh", "STUDENT");
+    typeFilter_->addItem("Hợp đồng riêng · Gia sư", "TUTOR");
+    typeFilter_->setMinimumHeight(34);
+    typeFilter_->setStyleSheet("QComboBox{color:#243962;background:white;border-radius:8px;"
+                               "border:1px solid #D9E1F6;padding:5px 10px;}");
+    tabRow->addWidget(typeFilter_);
+    connect(typeFilter_, &QComboBox::currentIndexChanged, this, [this] { renderTables(true); });
     layout->addLayout(tabRow);
     connect(validity_, &QComboBox::currentIndexChanged, this, [this] { renderTables(true); });
 
@@ -192,7 +246,7 @@ ContractPage::ContractPage(Vector<Student*>& students, Vector<Tutor*>& tutors,
     box->setContentsMargins(13, 12, 13, 10);
     table_ = new AdaptiveTable(7, tableCard, {{3, 935}, {4, 735}});
     table_->setObjectName("contractTable_CLASS");
-    table_->setHorizontalHeaderLabels({"Hợp đồng", "Lớp", "Học sinh / Gia sư", "Phí dịch vụ",
+    table_->setHorizontalHeaderLabels({"Hợp đồng", "Lớp / Môn học", "Học sinh / Gia sư", "Phí dịch vụ",
                                        "Đã thu / Còn lại", "Trạng thái", "Thao tác"});
     styleTable(table_);
     table_->setMinimumHeight(244);
@@ -204,7 +258,8 @@ ContractPage::ContractPage(Vector<Student*>& students, Vector<Tutor*>& tutors,
     empty_->setWordWrap(true);
     empty_->setMinimumHeight(100);
     box->addWidget(empty_);
-    box->addWidget(pager(table_, "hợp đồng", tableCard));
+    pager_ = pager(table_, "hợp đồng", tableCard);
+    box->addWidget(pager_);
     layout->addWidget(tableCard, 1);
     scroll->setWidget(content);
     content->setAutoFillBackground(false);
@@ -237,12 +292,15 @@ void ContractPage::refreshClassHistory() {
 }
 
 TutoringClass* ContractPage::classForDisplay(const ContractRecord& record) {
+    if (record.type != "CLASS") return nullptr;
     auto it = lockedClasses_.find(value(record.referenceId));
     if (it != lockedClasses_.end()) return &it.value();
     return findClass(classes_, record.referenceId);
 }
 
 QString ContractPage::studentLabel(const ContractRecord& record) {
+    if (record.type == "TUTOR") return {};
+    if (record.type == "STUDENT") return personLabel(students_, record.referenceId);
     auto* cls = classForDisplay(record);
     if (!cls) return "Không tìm thấy lớp";
     auto name = personLabel(students_, cls->getStudentID());
@@ -251,6 +309,8 @@ QString ContractPage::studentLabel(const ContractRecord& record) {
 }
 
 QString ContractPage::tutorLabel(const ContractRecord& record) {
+    if (record.type == "STUDENT") return {};
+    if (record.type == "TUTOR") return personLabel(tutors_, record.referenceId);
     auto* cls = classForDisplay(record);
     if (!cls) return "Không tìm thấy lớp";
     auto name = personLabel(tutors_, cls->getTutorID());
@@ -259,7 +319,7 @@ QString ContractPage::tutorLabel(const ContractRecord& record) {
 }
 
 const ContractRecord* ContractPage::selected() {
-    if (table_->currentRow() < 0) return nullptr;
+    if (!loaded_ || table_->currentRow() < 0) return nullptr;
     auto* item = table_->item(table_->currentRow(), 0);
     return item ? service_.find(item->data(Qt::UserRole).toString().toStdString()) : nullptr;
 }
@@ -287,26 +347,31 @@ QWidget* ContractPage::rowActions(int row, const ContractRecord& record, int64_t
             callback();
         });
     };
-    bool collectible = record.active && paid < record.commission;
+    bool collectible = writable_ && record.active && paid < record.commission;
     action("contractView", "eye", "Xem chi tiết", "#2F8CFF", "#E6EEFF", true, [this] { viewDetails(); });
-    action("contractEdit", "pencil", record.active ? "Chỉnh sửa" : "Hợp đồng đã hủy",
-           BLUE, "#F3F6FF", record.active, [this] { editContract(); });
-    action("contractPay", "wallet", !record.active ? "Hợp đồng đã hủy" : record.commission == 0 ? "Chưa đặt phí" :
+    action("contractEdit", "pencil", !writable_ ? "Chỉ xem" : record.active ? "Chỉnh sửa" : "Hợp đồng đã hủy",
+           BLUE, "#F3F6FF", writable_ && record.active, [this] { editContract(); });
+    action("contractPay", "wallet", !writable_ ? "Chỉ xem" : !record.active ? "Hợp đồng đã hủy" : record.commission == 0 ? "Chưa đặt phí" :
            collectible ? "Ghi nhận thanh toán" : "Đã thu đủ",
            "#17896B", "#D9F7EC", collectible, [this] { recordPayment(); });
     action("contractPdf", "file-text", "Xuất PDF", "#7252D3", "#EFEAFF", true, [this] { exportPdf(); });
 
-    const QString classId = value(record.referenceId);
-    const bool locked = lockedClasses_.contains(classId);
-    const QString description = " hợp đồng " + value(record.id) + " và lớp " + classId;
-    auto* lock = ManagementUi::profileLockButton(group, locked, "toggleContractLock", description);
-    actions->addWidget(lock);
-    connect(lock, &QPushButton::clicked, this, [this, classId] { emit classLockRequested(classId); });
+    if (record.type == "CLASS") {
+        const QString classId = value(record.referenceId);
+        const bool locked = lockedClasses_.contains(classId);
+        const QString description = " hợp đồng " + value(record.id) + " và lớp " + classId;
+        auto* lock = ManagementUi::profileLockButton(group, locked, "toggleContractLock", description);
+        lock->setEnabled(writable_);
+        actions->addWidget(lock);
+        connect(lock, &QPushButton::clicked, this, [this, classId] { emit classLockRequested(classId); });
+    }
     actions->addStretch();
     return group;
 }
 
 void ContractPage::resetFilters() {
+    const QSignalBlocker block(typeFilter_);
+    typeFilter_->setCurrentIndex(0);
     contractFilter_->setCurrentIndex(0);
     classFilter_->setCurrentIndex(0);
     studentFilter_->clear();
@@ -330,13 +395,21 @@ bool ContractPage::focusContract(string id) {
 }
 
 void ContractPage::renderTables(bool firstPage) {
+    if (!loaded_) return;
     QStringList ids, classIds, studentNames, tutorNames;
+    bool hasLegacy = false;
     for (auto& c : service_.contracts()) {
-        if (c.type != "CLASS") continue;
         ids << value(c.id);
-        classIds << value(c.referenceId);
-        studentNames << studentLabel(c);
-        tutorNames << tutorLabel(c);
+        if (c.type == "CLASS") classIds << value(c.referenceId);
+        else hasLegacy = true;
+        if (c.type != "TUTOR") studentNames << studentLabel(c);
+        if (c.type != "STUDENT") tutorNames << tutorLabel(c);
+    }
+    typeFilter_->setVisible(hasLegacy);
+    table_->horizontalHeaderItem(1)->setText(hasLegacy ? "Lớp / Hồ sơ" : "Lớp / Môn học");
+    if (!hasLegacy) {
+        const QSignalBlocker block(typeFilter_);
+        typeFilter_->setCurrentIndex(0);
     }
     syncIdFilter(contractFilter_, ids);
     syncIdFilter(classFilter_, classIds);
@@ -344,14 +417,15 @@ void ContractPage::renderTables(bool firstPage) {
     suggest(tutorFilter_, tutorNames);
     auto contractId = contractFilter_->currentData().toString();
     auto classId = classFilter_->currentData().toString();
+    auto type = typeFilter_->currentData().toString();
     int state = validity_->currentIndex();
     int payment = paymentFilter_->currentIndex();
     QVector<int> counts(states.size(), 0);
+    int feeWidth = 116, paymentWidth = 116;
     int64_t collected = 0, remaining = 0;
     bool overflow = false;
     table_->setRowCount(0);
     for (auto& c : service_.contracts()) {
-        if (c.type != "CLASS") continue;
         int64_t paid = service_.totalPaid(c.id);
         int64_t due = service_.outstanding(c.id);
         int status = c.active ? 1 : 2;
@@ -362,7 +436,8 @@ void ContractPage::renderTables(bool firstPage) {
         if (due > numeric_limits<int64_t>::max() - remaining) overflow = true;
         else remaining += due;
         if ((!contractId.isEmpty() && contractId != value(c.id)) ||
-            (!classId.isEmpty() && classId != value(c.referenceId)) ||
+            (!classId.isEmpty() && (c.type != "CLASS" || classId != value(c.referenceId))) ||
+            (!type.isEmpty() && type != value(c.type)) ||
             (state != 0 && state != status) ||
             (payment != 0 && payment != progress)) continue;
 
@@ -374,15 +449,22 @@ void ContractPage::renderTables(bool firstPage) {
         auto* id = new QTableWidgetItem;
         id->setData(Qt::UserRole, value(c.id));
         table_->setItem(row, 0, id);
-        auto* cls = classForDisplay(c);
-        table_->setCellWidget(row, 0, cell(value(c.id), QString(), BLUE));
-        auto classLabel = value(c.referenceId);
-        classLabel += lockedClasses_.contains(classLabel) ? " · Đã khóa" : " · Đang mở";
-        table_->setCellWidget(row, 1, cell(classLabel, cls ? classSubjects(*cls) : QString()));
-        table_->setCellWidget(row, 2, cell(student, tutor));
+        table_->setCellWidget(row, 0, cell(value(c.id), value(c.issuedDate), BLUE));
+        if (c.type == "CLASS") {
+            auto* cls = classForDisplay(c);
+            auto classLabel = value(c.referenceId);
+            classLabel += lockedClasses_.contains(classLabel) ? " · Đã khóa" : " · Đang mở";
+            table_->setCellWidget(row, 1, cell(classLabel, cls ? classSubjects(*cls) : QString()));
+            table_->setCellWidget(row, 2, cell(student, tutor));
+        } else {
+            table_->setCellWidget(row, 1, cell(contractType(c), "Hợp đồng riêng", "#7351C6"));
+            table_->setCellWidget(row, 2, cell(c.type == "STUDENT" ? student : tutor, {}));
+        }
+        const auto rate = c.type == "CLASS" || c.hourlyRate ? money(c.hourlyRate) + "/giờ" : QString();
         table_->setCellWidget(row, 3, cell(c.commission ? money(c.commission) : paymentFilter_->itemText(4),
-                                          money(c.hourlyRate) + "/giờ"));
-        table_->setCellWidget(row, 4, cell(money(paid), c.active ? money(due) : QString("—"), "#17896B"));
+                                          rate, TEXT_MAIN, &feeWidth));
+        table_->setCellWidget(row, 4, cell(money(paid), c.active ? money(due) : QString("—"),
+                                          "#17896B", &paymentWidth));
         table_->cellWidget(row, 4)->setAccessibleDescription(paymentFilter_->itemText(progress));
         table_->setCellWidget(row, 5, validityBadge(c.active));
         table_->setCellWidget(row, 6, rowActions(row, c, paid));
@@ -394,6 +476,7 @@ void ContractPage::renderTables(bool firstPage) {
     setTabCounts(tabs_, counts);
     bool empty = table_->rowCount() == 0;
     table_->setVisible(!empty);
+    pager_->setVisible(!empty);
     empty_->setVisible(empty);
     empty_->setText(counts[0] == 0
         ? "Chưa có hợp đồng. Khi bạn ghép gia sư và tạo lớp, ứng dụng sẽ tự lập hợp đồng."
@@ -404,11 +487,11 @@ void ContractPage::renderTables(bool firstPage) {
     header->setStretchLastSection(false);
     header->setMinimumSectionSize(88);
     header->setSectionResizeMode(QHeaderView::Fixed);
-    table_->setColumnWidth(0, 92);
-    table_->setColumnWidth(1, 122);
+    table_->setColumnWidth(0, 96);
+    table_->setColumnWidth(1, 136);
     header->setSectionResizeMode(2, QHeaderView::Stretch);
-    table_->setColumnWidth(3, 116);
-    table_->setColumnWidth(4, 108);
+    table_->setColumnWidth(3, feeWidth);
+    table_->setColumnWidth(4, paymentWidth);
     table_->setColumnWidth(5, 111);
     // Qt trừ phần đệm hai bên ô trước khi đặt nhóm năm nút.
     table_->setColumnWidth(6, 186);
@@ -418,29 +501,46 @@ void ContractPage::renderTables(bool firstPage) {
 
 void ContractPage::refresh() {
     string error;
-    bool loaded = service_.reload(error);
-    table_->setEnabled(loaded);
-    if (!loaded) {
-        QMessageBox::critical(this, "Lỗi dữ liệu hợp đồng", value(error));
+    loaded_ = service_.reload(error);
+    const auto reason = loaded_ ? value(service_.writeBlockReason()) : value(error);
+    writable_ = loaded_ && reason.isEmpty();
+    notice_->setText(writable_ ? QString() : (loaded_ ? "Sổ hợp đồng chỉ cho xem. " :
+                                                        "Không thể đọc sổ hợp đồng. ") + reason);
+    notice_->setVisible(!writable_);
+    table_->setEnabled(loaded_);
+    searchPanel_->setVisible(loaded_);
+    for (auto* tab : tabs_) tab->setVisible(loaded_);
+    if (!loaded_) {
+        // Khi đọc lỗi dịch vụ vẫn giữ bản cũ để hoàn tác. Không dùng nó làm số liệu hiện tại.
+        table_->setRowCount(0);
+        table_->hide();
+        pager_->hide();
+        typeFilter_->hide();
+        empty_->setText("Tạm ẩn danh sách và số tiền. Kiểm tra dữ liệu rồi bấm Làm mới.");
+        empty_->show();
+        for (auto* tile : {total_, active_, collected_, outstanding_}) tile->setText("—");
         return;
     }
     refreshClassHistory();
     renderTables();
 }
 
-int ContractPage::contractCount() { return int(service_.contracts().size()); }
+int ContractPage::contractCount() { return loaded_ ? int(service_.contracts().size()) : 0; }
 int ContractPage::activeContractCount() {
+    if (!loaded_) return 0;
     int count = 0;
     for (auto& contract : service_.contracts())
         if (contract.active) ++count;
     return count;
 }
-int64_t ContractPage::totalPaid() { return service_.totalRevenue(); }
-int64_t ContractPage::paidThisMonth(int year,int month) { return service_.revenueByMonth(year,month); }
-int64_t ContractPage::monthlyRevenue(int year,int month) { return service_.revenueByMonth(year,month); }
+int64_t ContractPage::totalPaid() { return loaded_ ? service_.totalRevenue() : 0; }
+int64_t ContractPage::paidThisMonth(int year, int month) { return monthlyRevenue(year, month); }
+int64_t ContractPage::monthlyRevenue(int year, int month) {
+    return loaded_ ? service_.revenueByMonth(year, month) : 0;
+}
 
 void ContractPage::openForClass(string classId) {
-    if (!table_->isEnabled()) return;  // refresh() đã báo lỗi đọc dữ liệu.
+    if (!loaded_) return;
     auto* record = service_.forClass(classId);
     if (!record || !focusContract(record->id)) {
         QMessageBox::warning(this, "Không tìm thấy hợp đồng",
@@ -451,14 +551,24 @@ void ContractPage::openForClass(string classId) {
     viewDetails();
 }
 
+void ContractPage::writeFailed(QDialog& dialog, const QString& title, const string& error, QDialog* details) {
+    QMessageBox::warning(&dialog, title, value(error));
+    if (service_.writeBlockReason().empty()) return;
+    // Sổ có thể đã đổi trong lúc nhập. Không tiếp tục thao tác với hợp đồng cũ.
+    dialog.reject();
+    if (details) details->reject();
+    refresh();
+    emit ledgerChanged();
+}
+
 void ContractPage::editContract() {
     auto* original = selected();
-    if (!original || !original->active) return;
+    if (!writable_ || !original || !original->active) return;
     ContractRecord record = *original;
-    auto* cls = findClass(classes_, record.referenceId);
-    if (!cls || personLabel(students_, cls->getStudentID()).isEmpty() ||
+    auto* cls = classForDisplay(record);
+    if (record.type == "CLASS" && (!cls || personLabel(students_, cls->getStudentID()).isEmpty() ||
         personLabel(tutors_, cls->getTutorID()).isEmpty() ||
-        TextUtils::toLongLong(cls->getRatePerHour(), -1) < 0) {
+        TextUtils::toLongLong(cls->getRatePerHour(), -1) < 0)) {
         QMessageBox::warning(this, "Không thể sửa hợp đồng",
                              "Hãy kiểm tra lớp " + value(record.referenceId) + ", hồ sơ và học phí liên quan.");
         return;
@@ -472,26 +582,26 @@ void ContractPage::editContract() {
     form->setSpacing(11);
     form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     form->addRow("Mã hợp đồng", label(value(record.id), 14, true, BLUE));
-    auto* entity = label(value(record.referenceId), 13, true);
-    entity->setObjectName("contractClass");
-    entity->setTextFormat(Qt::PlainText);
-    form->addRow("Lớp đã ghép", entity);
-    auto* student = label(studentLabel(record), 13, true);
-    auto* tutor = label(tutorLabel(record), 13, true);
-    auto* subject = label(classSubjects(*cls), 13, false, TEXT_SUBTLE);
-    auto hours = ScheduleEditor::summary(value(cls->getSchedule()));
-    auto* schedule = label(hours.isEmpty() ? "Chưa xếp lịch" : hours, 13, false, TEXT_SUBTLE);
-    auto* rate = label(money(record.hourlyRate), 13, true, BLUE);
-    for (auto* field : {student, tutor, subject, schedule}) {
-        field->setTextFormat(Qt::PlainText);
+    auto display = [&](QString title, QString text, bool bold = true) {
+        auto* field = label(text, 13, bold, bold ? TEXT_MAIN : TEXT_SUBTLE);
         field->setWordWrap(true);
+        form->addRow(title, field);
+        return field;
+    };
+    if (cls) {
+        display("Lớp đã ghép", value(record.referenceId))->setObjectName("contractClass");
+        display("Học sinh", studentLabel(record));
+        display("Gia sư", tutorLabel(record));
+        display("Khối", classGrade(*cls));
+        display("Môn học", classSubjects(*cls), false);
+        auto hours = ScheduleEditor::summary(value(cls->getSchedule()));
+        display("Lịch học", hours.isEmpty() ? "Chưa xếp lịch" : hours, false);
+    } else {
+        display("Loại hợp đồng", "Hợp đồng riêng từ phiên bản cũ");
+        display(contractType(record), record.type == "STUDENT" ? studentLabel(record) : tutorLabel(record));
     }
-    form->addRow("Học sinh", student);
-    form->addRow("Gia sư", tutor);
-    form->addRow("Khối", label(classGrade(*cls), 13, true));
-    form->addRow("Môn học", subject);
-    form->addRow("Lịch học", schedule);
-    form->addRow("Học phí/giờ", rate);
+    if (cls || record.hourlyRate)
+        form->addRow("Học phí/giờ", label(money(record.hourlyRate), 13, true, BLUE));
     QDate today = QDate::currentDate();
     QDate initialDate = QDate::fromString(value(record.issuedDate), dateFormat);
     auto* issued = dateField(dialog, "contractDate", initialDate);
@@ -503,11 +613,11 @@ void ContractPage::editContract() {
     }
 
     // Giữ nguyên ngày lập cũ nếu đồng hồ máy tính bị lùi.
-    QDate created = QDate::fromString(value(cls->getCreatedAt()), dateFormat);
+    QDate created = cls ? QDate::fromString(value(cls->getCreatedAt()), dateFormat) : QDate();
     if (!created.isValid()) created = QDate(1900, 1, 1);
     issued->setDateRange(qMin(created, initialDate), qMax(lastDate, initialDate));
-    issued->setAccessibleDescription("Ngày tạo lớp " + created.toString(dateFormat) +
-                                     " · Ngày lập muộn nhất " + lastDate.toString(dateFormat));
+    issued->setAccessibleDescription((cls ? "Ngày tạo lớp " + created.toString(dateFormat) + " · " : QString()) +
+                                     "Ngày lập muộn nhất " + lastDate.toString(dateFormat));
     form->addRow("Ngày lập", issued);
     int64_t paid = service_.totalPaid(record.id);
     if (paid) form->addRow("Đã thu", label(money(paid), 13, true, "#17896B"));
@@ -518,10 +628,12 @@ void ContractPage::editContract() {
     fees->setInsertPolicy(QComboBox::NoInsert);
     fees->setEditable(true);
     fees->setLineEdit(commission);
+    commission->setStyleSheet("QLineEdit {font-size:14px;padding:0;border:none;min-height:0;}"
+                             "QLineEdit[invalid=\"true\"] {color:#C3314B;background:#FFF2F2;}");
     fees->setCompleter(nullptr);
     set<int64_t> prices{0, 50000, 100000, 150000, 200000, 300000, 500000, record.commission};
     for (auto& contract : service_.contracts())
-        if (contract.type == "CLASS") prices.insert(contract.commission);
+        if (contract.type == record.type) prices.insert(contract.commission);
     for (auto price : prices)
         if (price >= paid) fees->addItem(QString::number(price));
     fees->setCurrentText(QString::number(record.commission));
@@ -552,20 +664,20 @@ void ContractPage::editContract() {
         string error;
         if (!service_.update(record.id, record, error)) {
             save->setEnabled(true);
-            QMessageBox::warning(&dialog, "Không thể lưu", value(error));
+            writeFailed(dialog, "Không thể lưu", error);
             return;
         }
         dialog.accept();
     });
     if (dialog.exec() != QDialog::Accepted) return;
     renderTables();
-    UiFeedback::notify(this, "Đã cập nhật hợp đồng " + value(record.id) + " cho lớp " + value(record.referenceId) + ".");
+    UiFeedback::notify(this, "Đã cập nhật hợp đồng " + value(record.id) + " · " + value(record.referenceId) + ".");
     emit ledgerChanged();
 }
 
 void ContractPage::recordPayment() {
     auto* c = selected();
-    if (!c || !c->active) return;
+    if (!writable_ || !c || !c->active) return;
     string contractId = c->id;
     int64_t due = service_.outstanding(contractId);
     if (due <= 0) return;
@@ -584,10 +696,13 @@ void ContractPage::recordPayment() {
     form->setContentsMargins(22, 20, 22, 20);
     form->setSpacing(11);
     form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-    auto* lesson = label(value(c->referenceId) + " · " + studentLabel(*c));
+    const bool isClass = c->type == "CLASS";
+    auto* lesson = label(isClass ? value(c->referenceId) + " · " + studentLabel(*c)
+                                 : (c->type == "STUDENT" ? studentLabel(*c) : tutorLabel(*c)));
     lesson->setTextFormat(Qt::PlainText);
     lesson->setWordWrap(true);
-    form->addRow("Lớp học", lesson);
+    if (!isClass) form->addRow("Loại hợp đồng", label("Hợp đồng riêng từ phiên bản cũ"));
+    form->addRow(contractType(*c), lesson);
     form->addRow("Đã thu", label(money(service_.totalPaid(contractId)), 13, true, "#17896B"));
     form->addRow("Còn phải thu", label(money(due), 15, true, BLUE));
     auto* date = dateField(dialog, "paymentDate", today);
@@ -641,7 +756,7 @@ void ContractPage::recordPayment() {
         string error;
         if (!service_.addPayment(payment, error)) {
             save->setEnabled(true);
-            QMessageBox::warning(&dialog, "Không thể thanh toán", value(error));
+            writeFailed(dialog, "Không thể thanh toán", error);
             return;
         }
         dialog.accept();
@@ -656,7 +771,7 @@ void ContractPage::recordPayment() {
 QString ContractPage::contractHtml(const ContractRecord& record) {
     // Dùng cùng một nội dung cho cửa sổ chi tiết và bản in.
     auto* lesson = classForDisplay(record);
-    bool locked = lockedClasses_.contains(value(record.referenceId));
+    bool locked = record.type == "CLASS" && lockedClasses_.contains(value(record.referenceId));
     QString html =
         "<html><head><style>"
         "body{font-family:'Arial';font-size:10pt;color:#172B4D;}"
@@ -665,7 +780,7 @@ QString ContractPage::contractHtml(const ContractRecord& record) {
         "table{border-collapse:collapse;width:100%;}"
         "td,th{border:1px solid #CBD8EB;padding:6px;}"
         "th{text-align:left;background:#EAF1FF;}"
-        "</style></head><body><h1>Hợp đồng lớp học</h1>";
+        "</style></head><body><h1>" + contractTitle(record) + "</h1>";
     html += "<table width='100%'><tr>"
             "<td width='50%' align='right' style='border:none;padding:2px 8px;'><b>" +
             value(record.id).toHtmlEscaped() +
@@ -676,11 +791,16 @@ QString ContractPage::contractHtml(const ContractRecord& record) {
     auto row = [&](QString title, QString text) {
         html += "<tr><th width='34%'>" + title + "</th><td>" + text.toHtmlEscaped() + "</td></tr>";
     };
-    html += "<h2>Thông tin lớp học</h2><table width='100%'>";
-    row("Mã lớp", value(record.referenceId));
-    row("Trạng thái lớp", locked ? CLASS_LOCKED : value(TutoringClass::OPEN));
-    row("Học sinh", studentLabel(record));
-    row("Gia sư", tutorLabel(record));
+    if (record.type == "CLASS") {
+        html += "<h2>Thông tin lớp học</h2><table width='100%'>";
+        row("Mã lớp", value(record.referenceId));
+        row("Trạng thái lớp", locked ? CLASS_LOCKED : value(TutoringClass::OPEN));
+        row("Học sinh", studentLabel(record));
+        row("Gia sư", tutorLabel(record));
+    } else {
+        html += "<h2>Hợp đồng riêng từ phiên bản cũ</h2><table width='100%'>";
+        row(contractType(record), record.type == "STUDENT" ? studentLabel(record) : tutorLabel(record));
+    }
     if (lesson) {
         row(locked ? "Khối lúc khóa" : "Khối đang dạy", classGrade(*lesson));
         row("Môn học", classSubjects(*lesson));
@@ -689,7 +809,7 @@ QString ContractPage::contractHtml(const ContractRecord& record) {
         row(locked ? "Lịch học trước khi khóa" : "Lịch học hiện tại",
             schedule.isEmpty() ? "Chưa xếp lịch" : schedule);
     }
-    row("Học phí/giờ", money(record.hourlyRate));
+    if (lesson || record.hourlyRate) row("Học phí/giờ", money(record.hourlyRate));
     html += "</table><h2>Phí dịch vụ</h2><table width='100%'>";
     row("Phí thỏa thuận", record.commission ? money(record.commission) : QString("Chưa đặt phí (0 đ)"));
     row("Đã thu", money(service_.totalPaid(record.id)));
@@ -722,8 +842,10 @@ QString ContractPage::contractHtml(const ContractRecord& record) {
                 "Bản in này không thay thế hợp đồng đã ký.</p>"
                 "<table width='100%'><tr><td width='50%' align='center'>ĐẠI DIỆN TRUNG TÂM<br/>(Ký, ghi rõ họ tên)<br/><br/><br/></td>"
                 "<td width='50%' align='center'>BÊN LIÊN QUAN<br/>(Ký, ghi rõ họ tên)<br/><br/><br/></td></tr></table>";
-    } else {
+    } else if (record.type == "CLASS") {
         html += "<p>Hợp đồng ngừng hiệu lực khi khóa lớp và có hiệu lực trở lại khi mở khóa lớp.</p>";
+    } else {
+        html += "<p>Hợp đồng riêng đã hủy. Các phiếu thu còn hiệu lực vẫn được tính vào doanh thu.</p>";
     }
     return html + "</body></html>";
 }
@@ -749,7 +871,7 @@ void ContractPage::viewDetails() {
 
     auto* actions = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
     actions->button(QDialogButtonBox::Close)->setText("Đóng");
-    if (service_.totalPaid(record.id) > 0) {
+    if (writable_ && service_.totalPaid(record.id) > 0) {
         auto* cancel = actions->addButton("Hủy phiếu thu", QDialogButtonBox::ActionRole);
         cancel->setObjectName("voidPayment");
         cancel->setStyleSheet("background:#FEE2E2;color:#BE3246;");
@@ -799,7 +921,7 @@ void ContractPage::saveContractPdf(QWidget* parent, const QString& id, const QSt
         QPdfWriter writer(&file);
         writer.setPageSize(QPageSize(QPageSize::A4));
         writer.setResolution(200);
-        writer.setTitle("Hợp đồng lớp học " + id);
+        writer.setTitle("Hợp đồng " + id);
         QTextDocument document;
         document.setHtml(html);
         document.print(&writer);
@@ -811,8 +933,9 @@ void ContractPage::saveContractPdf(QWidget* parent, const QString& id, const QSt
     QMessageBox::information(parent, "Đã xuất hợp đồng", "Đã tạo tệp PDF tại\n" + name);
 }
 
-bool ContractPage::voidPayment(const ContractRecord& record, QWidget* parent) {
-    QDialog dialog(parent);
+bool ContractPage::voidPayment(const ContractRecord& record, QDialog* details) {
+    if (!writable_) return false;
+    QDialog dialog(details);
     dialog.setWindowTitle("Hủy phiếu thu · " + value(record.id));
     dialog.setStyleSheet(editStyle());
     dialog.setMinimumWidth(475);
@@ -847,13 +970,18 @@ bool ContractPage::voidPayment(const ContractRecord& record, QWidget* parent) {
         if (!save->isEnabled()) return;
         QString message = "Hủy phiếu " + choices->currentText() + " của hợp đồng " + value(record.id) + "?\n";
         if (record.active) message += "Số tiền này sẽ được tính lại vào phần còn phải thu.";
-        else message += "Số tiền này sẽ được tính lại vào phần còn phải thu khi mở khóa lớp.";
-        if (QMessageBox::question(&dialog, "Xác nhận hủy phiếu", message,
-                                  QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
+        else if (record.type == "CLASS") message += "Số tiền này sẽ được tính lại vào phần còn phải thu khi mở khóa lớp.";
+        else message += "Hợp đồng riêng đã hủy sẽ không phát sinh khoản phải thu.";
+        QMessageBox confirm(QMessageBox::Warning, "Xác nhận hủy phiếu", message,
+                            QMessageBox::Yes | QMessageBox::No, &dialog);
+        confirm.button(QMessageBox::Yes)->setText("Hủy phiếu");
+        confirm.button(QMessageBox::No)->setText("Giữ phiếu");
+        confirm.setDefaultButton(QMessageBox::No);
+        if (confirm.exec() != QMessageBox::Yes) return;
         string error;
         if (!service_.voidPayment(choices->currentData().toString().toStdString(),
                                   reason->text().trimmed().toStdString(), error)) {
-            QMessageBox::warning(&dialog, "Không thể hủy phiếu", value(error));
+            writeFailed(dialog, "Không thể hủy phiếu", error, details);
             return;
         }
         dialog.accept();

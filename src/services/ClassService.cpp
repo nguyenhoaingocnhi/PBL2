@@ -144,6 +144,14 @@ Vector<string> ClassService::availableSlots(Student& student, Tutor& tutor, stri
         common, bookedSlots(classes_, student.getPersonID(), tutor.getPersonID(), excludingClassId));
 }
 
+ClassService::StudentState ClassService::studentState(Student& student) {
+    if (student.getIsLocked()) return StudentState::Locked;
+    if (student.getIsMatched()) return StudentState::Matched;
+    if (!unmatchedSubjects(student).empty() && studentFreeSlots(student).empty())
+        return StudentState::NoSchedule;
+    return StudentState::NeedsTutor;
+}
+
 Vector<string> ClassService::unmatchedSubjects(Student& student) {
     if (student.getIsLocked()) return {};
     string studentId = student.getPersonID();
@@ -198,25 +206,18 @@ void ClassService::synchronize() {
     set<pair<string, string>> counted;
     for (TutoringClass* item : classes_) {
         Student* student = studentById(item->getStudentID());
-        if (!student) {
-            continue;
-        }
-        if (item->getGrade().empty()) {
+        if (student && item->getGrade().empty() && GradeUtils::valid(student->getGrade())) {
             item->setGrade(student->getGrade());
         }
         if (!isAssigned(*item)) {
             continue;
         }
+        // Lịch vẫn bị giữ khi thiếu một hồ sơ. Hiển thị lớp ở phía còn lại để đối chiếu.
+        if (student) student->addEnrolledClass(item->getClassID());
         Tutor* tutor = tutorById(item->getTutorID());
-        if (!tutor) {
-            continue;
-        }
-
-        student->addEnrolledClass(item->getClassID());
+        if (!tutor) continue;
         tutor->addTeachingClass(item->getClassID());
-        auto assignment = make_pair(item->getTutorID(), item->getStudentID());
-        if (counted.count(assignment) == 0) {
-            counted.insert(assignment);
+        if (counted.emplace(item->getTutorID(), item->getStudentID()).second) {
             tutor->setCurrentStudents(tutor->getCurrentStudents() + 1);
         }
     }
@@ -266,7 +267,8 @@ bool ClassService::advanceSchoolYear(int year, string& error) {
         }
     }
 
-    if (countInvalidClasses()) {
+    // Lên khối không tạo xung đột lịch, sĩ số hay môn. Xung đột đã có vẫn hiện để đối chiếu.
+    if (countInvalidClasses(false)) {
         error = "Hãy kiểm tra các lớp đang mở trước khi cập nhật năm học.";
     } else if (synchronizeAndSave(error)) {
         return true;
@@ -291,6 +293,10 @@ bool sameAssignment(TutoringClass& candidate, TutoringClass& previous) {
 
 bool validateClassDetails(TutoringClass& candidate, TutoringClass* previous, bool scheduleChanged,
                           string& error) {
+    if (!Validator::validClassDates(candidate.getCreatedAt(), candidate.getUpdatedAt())) {
+        error = "Ngày tạo và ngày cập nhật lớp phải hợp lệ. Ngày cập nhật không được trước ngày tạo.";
+        return false;
+    }
     if (!Validator::isValidDate(candidate.getStartDate())) {
         error = "Ngày bắt đầu không hợp lệ (dd/MM/yyyy).";
         return false;
@@ -309,6 +315,15 @@ bool validateClassDetails(TutoringClass& candidate, TutoringClass* previous, boo
     // Chỉ cho phép lịch trống nếu giữ nguyên lịch của lớp cũ.
     if (!ScheduleUtils::valid(candidate.getSchedule(), !scheduleChanged)) {
         error = "Lớp cần có lịch hợp lệ, mỗi ngày chỉ có một buổi và giờ kết thúc sau giờ bắt đầu.";
+        return false;
+    }
+    // Ngày bắt đầu là ngày của buổi đầu tiên. Chỉ giữ ngày lịch sử khi lớp đã bắt đầu.
+    const bool dateChanged = !previous || previous->getStartDate() != candidate.getStartDate();
+    const int today = Validator::localToday();
+    if (((dateChanged && start >= today) || (scheduleChanged && start > today)) &&
+        !ScheduleUtils::includesDate(candidate.getSchedule(), candidate.getStartDate())) {
+        error = "Lịch mới không có buổi vào ngày bắt đầu " + candidate.getStartDate() +
+                ". Hãy giữ thứ của buổi đầu hoặc chọn lại ngày nếu lớp chưa có phiếu thu.";
         return false;
     }
     return true;
@@ -355,7 +370,7 @@ bool fitsSchedule(string schedule, Student& student, Tutor& tutor, bool requireE
     return ScheduleUtils::isSubset(schedule, common, !requireExactHours);
 }
 
-bool sharesSubject(TutoringClass& other, Vector<string>& subjects) {
+bool sharesSubject(TutoringClass& other, const Vector<string>& subjects) {
     auto enrolled = SubjectUtils::parseClassSubjects(other.getSubject());
     for (auto& subject : subjects) {
         if (SubjectUtils::contains(enrolled, subject)) {
@@ -815,7 +830,12 @@ bool ClassService::unlockClass(string id, string& error) {
             auto now = time(nullptr);
             char date[11];
             auto* today = localtime(&now);
-            if (today && strftime(date, sizeof(date), "%d/%m/%Y", today)) item.setUpdatedAt(date);
+            if (!today || !strftime(date, sizeof(date), "%d/%m/%Y", today) ||
+                !Validator::validClassDates(item.getCreatedAt(), date)) {
+                error = "Không thể cập nhật khối của lớp " + id + ". Hãy kiểm tra ngày trên máy và ngày tạo lớp.";
+                return false;
+            }
+            item.setUpdatedAt(date);
         }
         if (!item.getSchedule().empty()) {
             if (!ScheduleUtils::isSubset(item.getSchedule(), student->getAvailableSchedule())) {
@@ -855,6 +875,34 @@ bool ClassService::validateProfileChanges(Student* oldStudent, Tutor* oldTutor, 
         }
     }
     return true;
+}
+
+bool ClassService::setStudentLocked(Student& student, bool locked, string& error) {
+    if (studentById(student.getPersonID()) != &student) {
+        error = "Không tìm thấy hồ sơ học sinh.";
+        return false;
+    }
+    const bool original = student.getIsLocked();
+    if (original == locked) return true;
+    student.setIsLocked(locked);
+    if (synchronizeAndSave(error)) return true;
+    student.setIsLocked(original);
+    synchronize();
+    return false;
+}
+
+bool ClassService::setTutorLocked(Tutor& tutor, bool locked, string& error) {
+    if (tutorById(tutor.getPersonID()) != &tutor) {
+        error = "Không tìm thấy hồ sơ gia sư.";
+        return false;
+    }
+    const bool available = tutor.getIsAvailable();
+    if (available == !locked) return true;
+    tutor.setIsAvailable(!locked);
+    if (synchronizeAndSave(error)) return true;
+    tutor.setIsAvailable(available);
+    synchronize();
+    return false;
 }
 
 bool ClassService::updateStudent(Student& student, Student proposed, string& error) {
@@ -903,15 +951,14 @@ bool ClassService::updateTutor(Tutor& tutor, Tutor proposed, string& error) {
 
     Tutor original = tutor;
     tutor = proposed;
-    // Gia sư vừa đăng ký dạy khối mới của học sinh. Cập nhật cả tên lớp và khối
-    // trong lần lưu hồ sơ này để tránh phải khóa lớp rồi mở lại hợp đồng.
+    // Khôi phục khối hoặc môn cuối cùng còn thiếu đều cho phép lớp bắt kịp khối mới.
     Vector<pair<TutoringClass*, TutoringClass>> oldClasses;
     for (auto* lesson : classes_) {
         if (!lesson->hasPreviousGrade() || lesson->getTutorID() != tutor.getPersonID()) continue;
         auto* student = studentById(lesson->getStudentID());
         if (!student) continue;
         const auto grade = student->getGrade();
-        if (original.teachesGrade(grade) || !canTeachAtGrade(tutor, *lesson, grade)) continue;
+        if (!canTeachAtGrade(tutor, *lesson, grade) || canTeachAtGrade(original, *lesson, grade)) continue;
         oldClasses.push_back({lesson, *lesson});
         setClassGrade(*lesson, grade);
     }
@@ -999,8 +1046,27 @@ int ClassService::countDuplicateAssignments() {
     return duplicates;
 }
 
+// Hồ sơ DELETED của phiên bản cũ chỉ hợp lệ cho lớp đã khóa.
+set<string> ClassService::brokenLockedClassIds(Vector<TutoringClass>& locked) {
+    optional<Vector<string>> deletedStudents, deletedTutors;
+    auto archived = [](optional<Vector<string>>& ids, Trash::Kind kind, const string& id) {
+        if (!ids) ids = FileManager::deletedIds(kind);
+        return find(ids->begin(), ids->end(), id) != ids->end();
+    };
+    set<string> broken;
+    for (auto& lesson : locked) {
+        const string sid = lesson.getStudentID(), tid = lesson.getTutorID();
+        if ((!studentById(sid) && !archived(deletedStudents, Trash::Kind::Student, sid)) ||
+            (!tutorById(tid) && !archived(deletedTutors, Trash::Kind::Tutor, tid))) {
+            broken.insert(lesson.getClassID());
+        }
+    }
+    return broken;
+}
+
 int ClassService::countBrokenReferences() {
-    int invalid = 0;
+    auto locked = FileManager::lockedClasses();
+    int invalid = static_cast<int>(brokenLockedClassIds(locked).size());
     for (TutoringClass* item : classes_) {
         if (!studentById(item->getStudentID()) || !tutorById(item->getTutorID())) {
             ++invalid;
@@ -1009,11 +1075,110 @@ int ClassService::countBrokenReferences() {
     return invalid;
 }
 
-int ClassService::countInvalidClasses() {
+namespace {
+
+void addWarning(map<string, string>& warnings, TutoringClass& item, const string& reason) {
+    auto& text = warnings[item.getClassID()];
+    if (!text.empty()) text += '\n';
+    text += reason;
+}
+
+} // namespace
+
+// Chỉ so các lớp cùng học sinh hoặc gia sư. Ghi nhận cả hai phía, kể cả lớp đọc trước.
+map<string, string> ClassService::blockingClassWarnings() const {
+    map<string, string> conflicts;
+    map<string, Vector<TutoringClass*>> byStudent, byTutor;
+    auto flagPair = [&](TutoringClass& first, TutoringClass& second, const string& reason) {
+        addWarning(conflicts, first, reason + second.getClassID() + ".");
+        addWarning(conflicts, second, reason + first.getClassID() + ".");
+    };
+    for (auto* item : classes_) {
+        if (!ClassService::isAssigned(*item)) continue;
+        const auto studentId = item->getStudentID();
+        const auto tutorId = item->getTutorID();
+        auto& studentClasses = byStudent[studentId];
+        auto& tutorClasses = byTutor[tutorId];
+        const auto subjects = SubjectUtils::parseClassSubjects(item->getSubject());
+        for (auto* other : studentClasses) {
+            const bool sameTutor = other->getTutorID() == tutorId;
+            if (sameTutor) flagPair(*item, *other, "Trùng cặp học sinh và gia sư với lớp ");
+            if (sharesSubject(*other, subjects)) flagPair(*item, *other, "Trùng môn với lớp ");
+            if (ScheduleUtils::intersects(item->getSchedule(), other->getSchedule())) {
+                flagPair(*item, *other, sameTutor ? "Trùng lịch với lớp " : "Trùng lịch học sinh với lớp ");
+            }
+        }
+        for (auto* other : tutorClasses) {
+            if (other->getStudentID() == studentId) continue; // Đã kiểm tra cùng học sinh ở trên.
+            if (ScheduleUtils::intersects(item->getSchedule(), other->getSchedule()))
+                flagPair(*item, *other, "Trùng lịch gia sư với lớp ");
+        }
+        studentClasses.push_back(item);
+        tutorClasses.push_back(item);
+    }
+    for (const auto& [id, lessons] : byTutor) {
+        if (lessons.size() <= MatchingService::kMaxStudentsPerTutor) continue;
+        set<string> students;
+        for (auto* lesson : lessons) students.insert(lesson->getStudentID());
+        if (students.size() <= MatchingService::kMaxStudentsPerTutor) continue;
+        const string reason = "Gia sư " + id + " đang dạy " + to_string(students.size()) +
+                              " học sinh, vượt giới hạn " + to_string(MatchingService::kMaxStudentsPerTutor) + ".";
+        for (auto* lesson : lessons) addWarning(conflicts, *lesson, reason);
+    }
+    return conflicts;
+}
+bool ClassService::hasBlockingConflicts() const {
+    return !blockingClassWarnings().empty();
+}
+
+map<string, string> ClassService::classWarnings() {
+    auto warnings = blockingClassWarnings();
+    const int today = Validator::localToday();
+    for (auto* item : classes_) {
+        auto warn = [&](const string& reason) { addWarning(warnings, *item, reason); };
+        string error;
+        if (!validate(*item, item, error)) warn(error);
+        auto* student = studentById(item->getStudentID());
+        auto* tutor = tutorById(item->getTutorID());
+        if (!student || !tutor) continue;
+
+        const auto subjects = SubjectUtils::parseClassSubjects(item->getSubject());
+        if (!SubjectUtils::containsAll(student->getNeedSubjects(), subjects))
+            warn("Môn học khác đăng ký hiện tại của học sinh.");
+        if (!SubjectUtils::containsAll(tutor->getSubjects(), subjects))
+            warn("Gia sư không còn đăng ký dạy đủ môn của lớp.");
+        // Thỏa thuận giữ khối cũ được đối chiếu với khối của lớp, không ép lên khối mới.
+        const auto grade = item->getGrade();
+        if (GradeUtils::valid(grade)) {
+            if (!tutor->teachesGrade(grade)) warn("Gia sư không đăng ký dạy khối " + grade + ".");
+            if (!SubjectUtils::allFitGrade(subjects, grade)) warn("Môn học không phù hợp với khối " + grade + ".");
+        }
+        const auto budget = TextUtils::toLongLong(student->getBudgetPerHour(), -1);
+        const auto fee = TextUtils::toLongLong(item->getRatePerHour(), -1);
+        if (budget > 0 && fee > budget) warn("Học phí vượt ngân sách hiện tại của học sinh.");
+
+        const auto schedule = item->getSchedule();
+        if (schedule.empty()) {
+            warn("Lớp chưa có lịch học.");
+            continue;
+        }
+        if (!ScheduleUtils::isSubset(schedule, student->getAvailableSchedule()))
+            warn("Lịch lớp nằm ngoài giờ rảnh của học sinh.");
+        if (!ScheduleUtils::isSubset(schedule, tutor->getAvailability()))
+            warn("Lịch lớp nằm ngoài giờ rảnh của gia sư.");
+        if (Validator::dateNumber(item->getStartDate()) > today &&
+            !ScheduleUtils::includesDate(schedule, item->getStartDate()))
+            warn("Ngày bắt đầu không khớp lịch buổi đầu tiên.");
+    }
+    return warnings;
+}
+
+int ClassService::countInvalidClasses(bool includeConflicts) {
+    const auto conflicts = includeConflicts ? blockingClassWarnings() : map<string, string>{};
     int invalid = 0;
     for (TutoringClass* item : classes_) {
         string error;
-        if (!validate(*item, item, error)) {
+        if (conflicts.count(item->getClassID()) || !validate(*item, item, error)) {
             ++invalid;
         }
     }

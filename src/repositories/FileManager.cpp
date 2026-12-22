@@ -83,25 +83,46 @@ Vector<string> transactionFiles(bool withContracts) {
     return names;
 }
 
-// Thay trực tiếp để không phải xóa tệp gốc nếu đổi tên thất bại.
-bool replaceFile(const fs::path& source, const fs::path& target) {
-#ifdef _WIN32
-    return MoveFileExW(source.c_str(), target.c_str(),
-                       MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
-#else
-    error_code ec;
-    fs::rename(source, target, ec);
-    return !ec;
-#endif
-}
-
 // Không đi theo liên kết và không xóa thư mục mang tên một tệp giao dịch.
 fs::file_type pathType(const fs::path& path) {
     error_code ec;
     return fs::symlink_status(path, ec).type();
 }
 
-bool sameContents(const fs::path& path, const optional<string>& expected) {
+// Sổ có thể chưa tồn tại khi nâng cấp từ bản cũ. Giữ dấu vết này khác với tệp rỗng.
+bool readLedgerSnapshot(optional<string>& bytes, string& error) {
+    bytes.reset();
+    const auto path = dataDirectory() / "contracts.txt";
+    const auto type = pathType(path);
+    if (type == fs::file_type::not_found) return true;
+    if (type != fs::file_type::regular) {
+        error = "Không thể kiểm tra tệp contracts.txt.";
+        return false;
+    }
+    ifstream input(path, ios::binary);
+    if (!input) {
+        error = "Không thể đọc contracts.txt.";
+        return false;
+    }
+    auto& text = bytes.emplace();
+    char buffer[8192];
+    while (input.read(buffer, sizeof buffer) || input.gcount() > 0)
+        text.append(buffer, static_cast<size_t>(input.gcount()));
+    if (input.bad() || !input.eof()) {
+        error = "Lỗi khi đọc contracts.txt.";
+        return false;
+    }
+    return true;
+}
+
+void changedOutsideSession(const string& file) {
+    if (g_storageError.empty()) {
+        g_storageError = "Tệp " + file + " đã thay đổi hoặc không còn đọc được. "
+                         "Đã dừng lưu. Hãy kiểm tra dữ liệu rồi đăng nhập lại.";
+    }
+}
+
+bool sameContents(const fs::path& path, optional<string_view> expected) {
     const auto type = pathType(path);
     if (!expected) return type == fs::file_type::not_found;
     if (type != fs::file_type::regular) return false;
@@ -117,17 +138,56 @@ bool sameContents(const fs::path& path, const optional<string>& expected) {
     return input.eof() && !input.bad() && offset == expected->size();
 }
 
-bool loadedFilesUnchanged() {
+// Trong khi lưu, các tệp đã thay phải khớp với nội dung mới, các tệp còn lại
+// phải khớp với phiên đã nạp. Chỉ cập nhật mốc của phiên khi giao dịch thành công.
+struct WriteProgress {
+    const Vector<string>& names;
+    const Vector<string>& values;
+    size_t replaced = 0;
+};
+
+bool loadedFilesUnchanged(const WriteProgress* progress = nullptr) {
     if (!g_protectLoadedFiles) return true;
     const auto dir = dataDirectory();
-    for (const auto& [file, expected] : g_loadedFiles) {
+    for (const auto& [file, original] : g_loadedFiles) {
+        optional<string_view> expected = original;
+        if (progress) {
+            for (size_t i = 0; i < progress->replaced; ++i) {
+                if (progress->names[i] == file) expected = progress->values[i];
+            }
+        }
         if (!sameContents(dir / file, expected)) {
-            g_storageError = "Tệp " + file + " đã thay đổi hoặc không còn đọc được. "
-                             "Đã dừng lưu. Hãy kiểm tra dữ liệu và mở lại ứng dụng.";
+            changedOutsideSession(file);
             return false;
         }
     }
     return true;
+}
+
+// Thay trực tiếp để không phải xóa tệp gốc nếu đổi tên thất bại.
+bool replaceFile(const fs::path& source, const fs::path& target, bool checkSession,
+                 const WriteProgress* progress = nullptr) {
+    if (checkSession && !loadedFilesUnchanged(progress)) return false;
+#ifdef _WIN32
+    // Trình đọc trên Windows có thể tạm giữ tệp khi đang quét dữ liệu vừa lưu.
+    // Chờ tối đa 150 ms. Trong lúc chờ, cả những tệp khác cũng có thể đã thay đổi.
+    for (int attempt = 0; ; ++attempt) {
+        if (MoveFileExW(source.c_str(), target.c_str(),
+                        MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
+        const DWORD reason = GetLastError();
+        // Khi tệp đích mở không có FILE_SHARE_DELETE, MoveFileExW cũng có thể trả mã 5.
+        const bool busy = reason == ERROR_SHARING_VIOLATION || reason == ERROR_LOCK_VIOLATION ||
+                          (reason == ERROR_ACCESS_DENIED &&
+                           !(GetFileAttributesW(target.c_str()) & FILE_ATTRIBUTE_READONLY));
+        if (!busy || attempt >= 6) return false;
+        Sleep(25);
+        if (checkSession && !loadedFilesUnchanged(progress)) return false;
+    }
+#else
+    error_code ec;
+    fs::rename(source, target, ec);
+    return !ec;
+#endif
 }
 
 bool recoveryFailure(string message) {
@@ -171,7 +231,8 @@ bool checkOrphanFiles(const fs::path& dir) {
 
 // Chỉ pending cần hoàn tác. Khi đang chuẩn bị, tệp gốc chưa bị thay.
 // Sau khi thay đủ các tệp, đổi tên pending thành committed để xác nhận một lần.
-bool recoverDirectory(const fs::path& dir, bool checkOrphans = true) {
+bool recoverDirectory(const fs::path& dir, bool checkOrphans = true,
+                      const WriteProgress* progress = nullptr) {
     if (g_loadFailed) return false;
     g_recoveryError.clear();
     const auto preparing = dir / ".tutorflow_preparing";
@@ -220,8 +281,16 @@ bool recoverDirectory(const fs::path& dir, bool checkOrphans = true) {
 
     if (rollback) {
         error_code ec;
-        for (size_t i = 0; i < names.size(); ++i) {
+        // Khi còn trong phiên ghi, chỉ hoàn tác các tệp đã thay thành công. Tệp đang
+        // bị giữ có thể vừa được sửa từ bên ngoài. Sau khi bị ngắt, phục hồi cả bộ.
+        const size_t count = progress ? progress->replaced : names.size();
+        for (size_t i = 0; i < count; ++i) {
             const auto target = dir / names[i];
+            // Không đè bản sửa bên ngoài bằng bản sao trước giao dịch.
+            if (progress && g_protectLoadedFiles && !sameContents(target, progress->values[i])) {
+                changedOutsideSession(names[i]);
+                continue;
+            }
             if (flags[i + 2] == '1') {
                 fs::copy_file(dir / (names[i] + ".backup"), target,
                               fs::copy_options::overwrite_existing, ec);
@@ -272,8 +341,21 @@ bool FileManager::protectLoadedFiles() {
             return false;
         }
     }
-    g_protectLoadedFiles = true;
+    if (!g_protectLoadedFiles) {
+        // Đọc lại sổ để hiển thị không được thay đổi mốc dùng để xác nhận lần ghi.
+        if (!readLedgerSnapshot(g_loadedFiles["contracts.txt"], g_storageError)) return false;
+        g_protectLoadedFiles = true;
+    }
     return loadedFilesUnchanged();
+}
+
+bool FileManager::readContractFile(string& text, string& error) {
+    optional<string> current;
+    if (!readLedgerSnapshot(current, error)) return false;
+    if (g_protectLoadedFiles && current != g_loadedFiles.at("contracts.txt"))
+        changedOutsideSession("contracts.txt");
+    text = current ? move(*current) : string{};
+    return true;
 }
 
 string FileManager::dataPath(string filename) {
@@ -282,7 +364,7 @@ string FileManager::dataPath(string filename) {
 
 bool FileManager::saveTextFile(string filename, string_view content) {
     if (!g_storageError.empty() || !recoverIfNeeded() || !loadedFilesUnchanged()) return false;
-    if (!writeFileAtomically(dataPath(filename), content)) return false;
+    if (!writeFileAtomically(dataPath(filename), content, true)) return false;
     auto saved = g_loadedFiles.find(filename);
     if (saved != g_loadedFiles.end()) saved->second = string(content);
     return true;
@@ -305,7 +387,7 @@ string FileManager::recoveryError() {
 }
 
 // Chỉ thay tệp gốc sau khi đã ghi xong tệp tạm.
-bool FileManager::writeFileAtomically(string path, string_view content) {
+bool FileManager::writeFileAtomically(string path, string_view content, bool checkSession) {
     if (g_loadFailed) return false;
     string tmp = path + ".tmp";
     if (pathType(tmp) != fs::file_type::not_found) return false;
@@ -319,7 +401,8 @@ bool FileManager::writeFileAtomically(string path, string_view content) {
             return false;
         }
     }
-    if (!replaceFile(tmp, path)) {
+    // Kiểm tra cả thay đổi trong thời gian ghi tệp tạm, giống giao dịch nhiều tệp.
+    if (!replaceFile(tmp, path, checkSession)) {
         error_code ec;
         fs::remove(tmp, ec);
         return false;
@@ -360,8 +443,8 @@ Vector<string> readLines(string path, const string& loadedName = {}) {
     string* original = nullptr;
     if (!loadedName.empty() && !g_protectLoadedFiles) {
         auto& bytes = g_loadedFiles[loadedName];
-        bytes.reset();
         if (in) original = &bytes.emplace();
+        else bytes.reset();
     }
     string line;
     bool first = true;
@@ -468,7 +551,8 @@ bool readProfile(Vector<string>& fields, Student& student) {
         if (!validGradeYear(year)) return false;
         student.setGradeYear(year);
     }
-    return Validator::isNonNegativeNumber(profile.budgetPerHour) &&
+    return GradeUtils::valid(profile.grade) &&
+           Validator::isNonNegativeNumber(profile.budgetPerHour) &&
            ScheduleUtils::validAvailability(profile.availableSchedule) &&
            (!hasArea || rawArea.empty() || !profile.area.empty()) &&
            Validator::isValidDate(person.dateOfBirth) && validBoolean(fields[13]);
@@ -635,8 +719,15 @@ bool validClassGrade(TutoringClassData& row) {
 
 bool validClassData(TutoringClassData& row, size_t columns) {
     if (columns == 14 && (!row.previousGrade || row.status == LEGACY_REQUEST)) return false;
+    // Yêu cầu chưa ghép ở phiên bản cũ có thể bỏ trống ngày tạo hoặc cập nhật.
+    if (row.status == LEGACY_REQUEST && (row.createdAt.empty() || row.updatedAt.empty())) {
+        if (!row.createdAt.empty() && !Validator::isValidDate(row.createdAt)) return false;
+        if (!row.updatedAt.empty() && !Validator::isValidDate(row.updatedAt)) return false;
+    } else if (!Validator::validClassDates(row.createdAt, row.updatedAt)) {
+        return false;
+    }
     return Validator::isValidDate(row.startDate) && Validator::isNonNegativeNumber(row.ratePerHour) &&
-           ScheduleUtils::valid(row.schedule) && (columns < 12 || validClassGrade(row));
+           ScheduleUtils::valid(row.schedule) && validClassGrade(row);
 }
 
 StoredRows readClassRows(Vector<TutoringClass*>* classes = nullptr,
@@ -712,24 +803,6 @@ bool archiveRequests(fs::path path) {
     return false;
 }
 
-bool validStudentRows(Vector<Student*>& students) {
-    for (auto* student : students) {
-        if (!student) return false;
-        const int year = student->getGradeYear();
-        if (year != 0 && !validGradeYear(year)) return false;
-    }
-    return true;
-}
-
-bool validClassRows(Vector<TutoringClass*>& classes) {
-    for (auto* lesson : classes) {
-        if (!lesson || lesson->getTutorID().empty() || !TutoringClass::validStatus(lesson->getStatus())) {
-            return false;
-        }
-    }
-    return true;
-}
-
 StoredRows readStoredRows(Trash::Kind kind) {
     switch (kind) {
         case Trash::Kind::Student: return readStudents();
@@ -739,12 +812,12 @@ StoredRows readStoredRows(Trash::Kind kind) {
     return {};
 }
 
-// Dòng do toString() tạo ra chưa có tiền tố lưu trữ.
-bool validRemoval(const Trash::Change& change) {
-    if (change.row.find_first_of("\r\n") != string::npos) return false;
-    auto fields = FileManager::splitString(change.row, '|');
-    if (fields.empty() || fields[0] != change.id) return false;
-    switch (change.kind) {
+// Áp dụng cùng bộ đọc cho dòng sắp ghi và dòng lưu trữ, kể cả khi nâng cấp dữ liệu cũ.
+bool validSerializedRow(Trash::Kind kind, const string& id, const string& text) {
+    if (text.find_first_of("\r\n") != string::npos) return false;
+    auto fields = FileManager::splitString(text, '|');
+    if (fields.empty() || fields[0] != id) return false;
+    switch (kind) {
         case Trash::Kind::Student: {
             Student student;
             return fields.size() >= 15 && fields.size() <= MAX_STUDENT_COLUMNS &&
@@ -782,7 +855,7 @@ bool serializeRows(Vector<T*>& records, Trash::Kind kind, string& content,
         if (!record) return false;
         string row = record->toString();
         string id = rowId(row);
-        if (!validStoredId(id) || !ids.insert(id).second) return false;
+        if (!validStoredId(id) || !ids.insert(id).second || !validSerializedRow(kind, id, row)) return false;
         content += row + "\n";
     }
 
@@ -802,7 +875,7 @@ bool serializeRows(Vector<T*>& records, Trash::Kind kind, string& content,
     }
     if (restoring && !found) return false;
     if (change && !restoring) {
-        if (ids.count(change->id) || !validRemoval(*change)) return false;
+        if (ids.count(change->id) || !validSerializedRow(kind, change->id, change->row)) return false;
         content += marker + change->row + "\n";
     }
     return !stored.hasRequests || archiveRequests(FileManager::dataPath("class.txt"));
@@ -893,7 +966,7 @@ Vector<string> FileManager::legacyRequestIds() {
 }
 
 void FileManager::saveStudents(Vector<Student*>& students) {
-    if (!g_storageError.empty() || !recoverIfNeeded() || !validStudentRows(students)) return;
+    if (!g_storageError.empty() || !recoverIfNeeded()) return;
     string content;
     if (serializeRows(students, Trash::Kind::Student, content)) {
         saveTextFile("student.txt", content);
@@ -909,7 +982,7 @@ void FileManager::saveTutors(Vector<Tutor*>& tutors) {
 }
 
 void FileManager::saveClasses(Vector<TutoringClass*>& classes) {
-    if (!g_storageError.empty() || !recoverIfNeeded() || !validClassRows(classes)) return;
+    if (!g_storageError.empty() || !recoverIfNeeded()) return;
     string content;
     if (serializeRows(classes, Trash::Kind::Class, content)) {
         saveTextFile("class.txt", content);
@@ -923,12 +996,12 @@ bool FileManager::saveAll(Vector<Student*>& students, Vector<Tutor*>& tutors,
     error_code ec;
     if (!g_storageError.empty() || !recoverIfNeeded() || !loadedFilesUnchanged() ||
         !fs::is_directory(dir, ec)) return false;
-    if (!validStudentRows(students) || !validClassRows(classes)) return false;
     if (change) {
         if (!validStoredId(change->id)) return false;
         if (!change->row.empty() &&
             (change->kind == Trash::Kind::Student || change->kind == Trash::Kind::Tutor)) {
             for (auto* lesson : classes) {
+                if (!lesson) return false;
                 if (change->kind == Trash::Kind::Student && lesson->getStudentID() == change->id) return false;
                 if (change->kind == Trash::Kind::Tutor && lesson->getTutorID() == change->id) return false;
             }
@@ -1016,16 +1089,22 @@ bool FileManager::saveAll(Vector<Student*>& students, Vector<Tutor*>& tutors,
         recoverIfNeeded();
         return false;
     }
+    WriteProgress progress{names, values};
     for (size_t i = 0; i < paths.size(); ++i) {
-        if (!replaceFile(stage[i], paths[i])) {
-            recoverIfNeeded();
+        if (!replaceFile(stage[i], paths[i], true, &progress)) {
+            recoverDirectory(dir, true, &progress);
             return false;
         }
+        ++progress.replaced;
     }
 
+    if (!loadedFilesUnchanged(&progress)) {
+        recoverDirectory(dir, true, &progress);
+        return false;
+    }
     fs::rename(pending, committed, ec);
     if (ec) {
-        recoverIfNeeded();
+        recoverDirectory(dir, true, &progress);
         return false;
     }
 

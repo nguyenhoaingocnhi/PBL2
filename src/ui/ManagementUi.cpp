@@ -141,8 +141,27 @@ AdaptiveTable::AdaptiveTable(int columns, QWidget* parent, QVector<QPair<int, in
 
 void AdaptiveTable::resizeEvent(QResizeEvent* event) {
     QTableWidget::resizeEvent(event);
+    updateColumns();
+}
+
+void AdaptiveTable::paintEvent(QPaintEvent* event) {
+    QTableWidget::paintEvent(event);
+    if (rowCount()) return;
+    QPainter painter(viewport());
+    painter.setPen(QColor(TEXT_MUTED));
+    painter.drawText(viewport()->rect().adjusted(12, 8, -12, -8), Qt::AlignCenter | Qt::TextWordWrap,
+                     "Không có bản ghi phù hợp. Hãy kiểm tra lại bộ lọc.");
+}
+
+void AdaptiveTable::setColumnAvailable(int column, bool available) {
+    if (available) unavailableColumns.remove(column);
+    else unavailableColumns.insert(column);
+    updateColumns();
+}
+
+void AdaptiveTable::updateColumns() {
     for (auto [column, minimumWidth] : minimumWidths) {
-        bool hide = width() < minimumWidth;
+        const bool hide = unavailableColumns.contains(column) || width() < minimumWidth;
         if (isColumnHidden(column) != hide) setColumnHidden(column, hide);
     }
 }
@@ -164,7 +183,7 @@ void styleTable(QTableWidget* table, QString /*accent*/) {
         "QHeaderView{background:white;}"
         "QHeaderView::section{background:qlineargradient(x1:0,y1:0,x2:0,y2:1,"
         "stop:0 #3464ED,stop:1 #163DB1);color:white;border:none;"
-        "padding:0 6px;font-size:11px;font-weight:700;}"
+        "padding:0 5px;font-size:12px;font-weight:700;}"
         "QHeaderView::section:first{border-top-left-radius:8px;border-bottom-left-radius:8px;}"
         "QHeaderView::section:last{border-top-right-radius:8px;border-bottom-right-radius:8px;}");
     table->horizontalHeader()->setFixedHeight(38);
@@ -217,7 +236,7 @@ QVector<QPushButton*> statusTabs(QHBoxLayout* row, QComboBox* statusCombo, QStri
         b->setFixedHeight(34);
         b->setStyleSheet(
             "QPushButton{background:rgba(255,255,255,225);color:#304D82;border:1px solid white;"
-            "border-radius:8px;padding:0 14px;font-size:13px;font-weight:600;}"
+            "border-radius:8px;padding:0 10px;font-size:12px;font-weight:600;}"
             "QPushButton:hover{background:#E7EEFB;color:#224CC5;}"
             "QPushButton:checked{background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #1365E8,stop:1 #5542DC);"
             "color:white;border:none;}");
@@ -534,19 +553,22 @@ QFrame* infoTileWithLabel(QString titleText, QLabel*& valLabelOut, QString initi
                      .arg(QColor::fromRgbF(0.9 + accent.redF() * 0.1,
                                            0.9 + accent.greenF() * 0.1,
                                            0.9 + accent.blueF() * 0.1).name()));
+    if (!initialValue.contains("đ")) f->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     auto* layout = new QVBoxLayout(f);
-    layout->setContentsMargins(16, 9, 16, 9);
-    layout->setSpacing(2);
+    layout->setContentsMargins(11, 9, 11, 9);
+    layout->setSpacing(3);
     auto* heading = new QHBoxLayout;
-    heading->setSpacing(7);
+    heading->setSpacing(6);
     auto* dot = new QLabel(f);
-    dot->setFixedSize(8, 8);
-    dot->setStyleSheet(QString("background:%1;border-radius:4px;").arg(color));
+    dot->setFixedSize(7, 7);
+    dot->setStyleSheet(QString("background:%1;border-radius:3px;").arg(color));
     heading->addWidget(dot);
-    heading->addWidget(label(titleText, 13, false, TEXT_SUBTLE));
-    heading->addStretch();
+    auto* title = label(titleText, 12, false, TEXT_SUBTLE);
+    title->setWordWrap(true);
+    heading->addWidget(title, 1);
     layout->addLayout(heading);
-    valLabelOut = label(initialValue, 22, true, accent.darker(145).name());
+    valLabelOut = label(initialValue, initialValue.contains("đ") ? 17 : 21, true, accent.darker(145).name());
+    valLabelOut->setAccessibleName(titleText);
     layout->addWidget(valLabelOut);
     return f;
 }

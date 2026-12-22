@@ -2,12 +2,14 @@
 #define MAINWINDOW_H
 
 #include "FileManager.h"
+#include "ClassService.h"
 #include "Student.h"
 #include "Tutor.h"
 #include "TutoringClass.h"
 #include "MatchingService.h"
 
 #include <map>
+#include <utility>
 #include <QDate>
 #include <QMainWindow>
 #include <QMap>
@@ -49,7 +51,12 @@ private:
     Vector<TutoringClass*> classes;
     // Các lớp đã khóa chỉ tham gia hiển thị, không chiếm lịch và sĩ số.
     std::map<string, TutoringClass> lockedClasses;
+    // Chỉ dùng để xem và tìm lớp đã khóa, không đưa vào danh sách ghép.
+    std::map<string, Student> archivedStudents;
+    std::map<string, Tutor> archivedTutors;
     // Rebuilt from ClassService after every change. All views use the same snapshot.
+    std::map<string, string> classIssues;
+    QMap<Student*, ClassService::StudentState> studentStates;
     int fullyMatchedStudents = 0;
     int lockedStudents = 0;
     int studentsWithoutSchedule = 0;
@@ -64,7 +71,7 @@ private:
     QTableWidget* classTable = nullptr;
     QTableWidget* dashboardRecentTable = nullptr;
 
-    // Bộ lọc theo từng cột; nút Tìm kiếm áp dụng, nút Xóa khôi phục.
+    // Bấm Tìm kiếm hoặc Enter để áp dụng các ô lọc. Xóa bộ lọc khôi phục danh sách.
     QComboBox* studentIdCombo = nullptr;
     QLineEdit *studentNameEdit = nullptr, *studentPhoneEdit = nullptr;
     QLineEdit *studentSubjectEdit = nullptr, *studentAddressEdit = nullptr;
@@ -90,6 +97,7 @@ private:
     QLabel* dashUnmatchedStudentsLabel = nullptr;
     QLabel* dashAvailTutorsLabel = nullptr;
     QLabel* dashLockedTutorsLabel = nullptr;
+    QLabel* dashNoScheduleLabel = nullptr;
     QLabel* dashLockedStudentsLabel = nullptr;
     QLabel* dashUnavailableTutorsLabel = nullptr;
 
@@ -130,6 +138,8 @@ private:
     QListWidget* matchSubjectList = nullptr;
     QTableWidget* matchCandidatesTable = nullptr; // tutors covering selected subjects, ranked by fit
     QLabel* matchCandidatesSummary = nullptr;
+    QPushButton* matchNextAction = nullptr;
+    string suggestedClassId;
     Vector<MatchResult> matchCandidateResults;
     QLabel* matchReqSubject = nullptr;
     QLabel* matchReqGrade = nullptr;
@@ -170,6 +180,7 @@ private:
     Student* findStudent(string id);
     Tutor* findTutor(string id);
     TutoringClass* findClass(string id);
+    std::pair<Student*, Tutor*> classProfilesForDisplay(TutoringClass& lesson);
 
     // Populate & Refresh methods
     void resetStudentFilters();

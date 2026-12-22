@@ -59,11 +59,11 @@ class PanelRow final : public QWidget {
         reflow();
     }
 public:
-    explicit PanelRow(QList<QWidget*> panels) {
+    explicit PanelRow(QList<QWidget*> panels, QSizePolicy::Policy widthPolicy = QSizePolicy::Ignored) {
         panels_.swap(panels);
         grid_->setContentsMargins(0, 0, 0, 0);
         grid_->setSpacing(14);
-        for (auto* panel : panels_) panel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        for (auto* panel : panels_) panel->setSizePolicy(widthPolicy, QSizePolicy::Preferred);
         reflow();
     }
 };
@@ -167,6 +167,7 @@ class StatisticsView::StateCard final : public QFrame {
     };
     Ring* ring_;
     QVector<Row> rows_;
+    QLabel* empty_;
 
 public:
     StateCard(QString title, QString icon, const QVector<Status>& states) {
@@ -174,6 +175,12 @@ public:
         ring_ = new Ring(states);
         ring_->setAccessibleName(title);
         body->addWidget(ring_);
+        empty_ = label("Chưa thể đọc số liệu hợp đồng.", 13, false, TEXT_SUBTLE);
+        empty_->setWordWrap(true);
+        empty_->setAlignment(Qt::AlignCenter);
+        empty_->setMinimumHeight(110);
+        empty_->hide();
+        body->addWidget(empty_);
         for (const auto& state : states) {
             auto* row = new QWidget;
             auto* line = new QHBoxLayout(row);
@@ -194,7 +201,15 @@ public:
         body->addStretch();
     }
 
+    void setUnavailable() {
+        ring_->hide();
+        for (const auto& row : rows_) row.line->hide();
+        empty_->show();
+    }
+
     void setCounts(const QVector<int>& counts) {
+        empty_->hide();
+        ring_->show();
         Q_ASSERT(counts.size() == rows_.size());
         const int total = accumulate(counts.begin(), counts.end(), 0);
         ring_->setCounts(counts, total);
@@ -439,6 +454,11 @@ public:
         body->addWidget(graph_, 1);
     }
 
+    void setUnavailable() {
+        graph_->showData({}, 1);
+        summary_->setText("Chưa thể tính doanh thu vì dữ liệu hợp đồng chưa được nạp đầy đủ.");
+    }
+
     void setData(QVector<Category> values, QString summary) {
         qint64 total = 0;
         int nonEmpty = 0;
@@ -501,18 +521,27 @@ StatisticsView::StatisticsView(QWidget* parent) : QWidget(parent) {
     top->addWidget(reload);
     stack->addWidget(banner);
 
-    auto metric = [](QString title, QString id, QLabel*& value, QString color) {
-        auto* tile = infoTileWithLabel(title, value, "0", color);
+    ledgerNotice_ = label("", 13, true);
+    ledgerNotice_->setObjectName("statsLedgerNotice");
+    ledgerNotice_->setWordWrap(true);
+    ledgerNotice_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    ledgerNotice_->setStyleSheet("color:#8E420A;background:#FFF4D8;border:1px solid #FED58C;"
+                                 "padding:10px 14px;border-radius:10px;font-size:13px;font-weight:600;");
+    ledgerNotice_->hide();
+    stack->addWidget(ledgerNotice_);
+
+    auto metric = [](QString title, QString id, QLabel*& value, QString color, QString initial = "0") {
+        auto* tile = infoTileWithLabel(title, value, initial, color);
         value->setObjectName(id);
-        value->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         return tile;
     };
+    // Cho thẻ tiền nhận thêm chiều rộng khi số lớn, tránh cắt mất chữ số.
     stack->addWidget(new PanelRow({
         metric("Tỷ lệ ghép đủ môn", "statMatchRate", matchRate_, royal),
         metric("Gia sư sẵn sàng", "statAvailTutors", receiving_, violet),
         metric("Tổng hợp đồng", "statContractsCount", contractCount_, amber),
-        metric("Thực thu tháng này", "statMonthlyRevenue", monthlyPaid_, green)
-    }));
+        metric("Thực thu tháng này", "statMonthlyRevenue", monthlyPaid_, green, "0 đ")
+    }, QSizePolicy::Preferred));
     const QString lockedColor = "#FA6282";
     students_ = new StateCard("Học sinh", "users", {
         {STUDENT_MATCHED, royal}, {STUDENT_NEEDS_TUTOR, cyan},
@@ -564,12 +593,12 @@ void StatisticsView::refresh(Vector<Student*>& students, Vector<Tutor*>& tutors,
     for (auto* student : students) {
         int grade = QString::fromStdString(student->getGrade()).toInt();
         if (grade >= 1 && grade <= 12) ++grades[grade - 1];
-        if (student->getIsLocked()) continue;
+        const auto state = assignments.studentState(*student);
+        if (state == ClassService::StudentState::Locked) continue;
         ++studentCount;
-        if (student->getIsMatched()) {
+        if (state == ClassService::StudentState::Matched) {
             ++matched;
-        } else if (!assignments.unmatchedSubjects(*student).empty() &&
-                   assignments.studentFreeSlots(*student).empty()) {
+        } else if (state == ClassService::StudentState::NoSchedule) {
             ++noSchedule;
         } else {
             ++unmatched;
@@ -586,18 +615,26 @@ void StatisticsView::refresh(Vector<Student*>& students, Vector<Tutor*>& tutors,
             ++starts[(start.year() - first.year()) * 12 + start.month() - first.month()];
     }
     int percent = studentCount ? qRound(100.0 * matched / studentCount) : 0;
-    auto paid = contractPage ? contractPage->paidThisMonth(today.year(), today.month()) : 0;
     matchRate_->setText(QString::number(percent) + "%");
     receiving_->setText(QString::number(receivingTutors));
-    contractCount_->setText(QString::number(contractPage ? contractPage->contractCount() : 0));
-    monthlyPaid_->setText(money(paid));
     const int lockedStudents = static_cast<int>(students.size()) - studentCount;
     const int unavailable = static_cast<int>(tutors.size()) - receivingTutors - lockedTutors;
     students_->setCounts({matched, unmatched, noSchedule, lockedStudents});
     tutors_->setCounts({receivingTutors, lockedTutors, unavailable});
     classes_->setCounts({open, lockedClassCount});
-    int active = contractPage ? contractPage->activeContractCount() : 0;
-    contracts_->setCounts({active, contractPage ? contractPage->contractCount() - active : 0});
+    const bool ledgerReady = contractPage && contractPage->ledgerAvailable();
+    ledgerNotice_->setText(contractPage ? contractPage->ledgerNotice() : "Chưa nạp sổ hợp đồng.");
+    ledgerNotice_->setVisible(!ledgerNotice_->text().isEmpty());
+    if (ledgerReady) {
+        int active = contractPage->activeContractCount();
+        contractCount_->setText(QString::number(contractPage->contractCount()));
+        monthlyPaid_->setText(money(contractPage->paidThisMonth(today.year(), today.month())));
+        contracts_->setCounts({active, contractPage->contractCount() - active});
+    } else {
+        contractCount_->setText("—");
+        monthlyPaid_->setText("—");
+        contracts_->setUnavailable();
+    }
 
     // Sắp xếp hai biểu đồ theo cùng thứ tự môn học.
     auto keys = subjects.names.keys();
@@ -618,13 +655,13 @@ void StatisticsView::refresh(Vector<Student*>& students, Vector<Tutor*>& tutors,
         auto name = month.toString("MM/yyyy");
         byGrade.push_back({QString("Khối %1").arg(i + 1), grades[i]});
         byMonth.push_back({name, starts[i]});
-        auto revenue = contractPage ? contractPage->monthlyRevenue(month.year(), month.month()) : 0;
-        payments.push_back({name, revenue});
+        if (ledgerReady) payments.push_back({name, contractPage->monthlyRevenue(month.year(), month.month())});
     }
     grades_->setData(byGrade, "%1 khối có học sinh");
     studentSubjects_->setData(demand, "%1 môn có học sinh đăng ký", scale);
     tutorSubjects_->setData(supply, "%1 môn có gia sư", scale);
     period_->setText(first.toString("MM/yyyy") + "  –  " + today.toString("MM/yyyy"));
     starts_->setData(byMonth, "%1 lớp đang mở đã bắt đầu");
-    revenue_->setData(payments, "Tổng thu %1");
+    if (ledgerReady) revenue_->setData(payments, "Tổng thu %1");
+    else revenue_->setUnavailable();
 }

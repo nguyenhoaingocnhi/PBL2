@@ -2,6 +2,7 @@
 
 #include "Algorithms.h"
 #include "TextUtils.h"
+#include "Validator.h"
 #include <algorithm>
 #include <cctype>
 
@@ -122,6 +123,20 @@ Vector<string> parse(string text) {
 
 bool valid(string value, bool mayBeEmpty) {
     return TextUtils::trim(value).empty() ? mayBeEmpty : !parseSlots(value).empty();
+}
+
+bool includesDate(string schedule, const string& date) {
+    if (!Validator::isValidDate(date)) return false;
+    const int year = stoi(date.substr(6, 4));
+    const int month = stoi(date.substr(3, 2));
+    const int day = stoi(date.substr(0, 2));
+    // 01/01/0001 là thứ Hai. Đếm ngày lịch, không phụ thuộc múi giờ hay giới hạn time_t.
+    constexpr int daysBeforeMonth[] = {0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334};
+    const int years = year - 1;
+    const int days = 365 * years + years / 4 - years / 100 + years / 400 +
+                     daysBeforeMonth[month - 1] + (month > 2 && Validator::isLeapYear(year)) + day - 1;
+    const int weekday = days % 7;
+    return contains(parse(schedule), weekday == 6 ? "cn" : "t" + to_string(weekday + 2));
 }
 
 bool validAvailability(string value, bool mayBeEmpty) {

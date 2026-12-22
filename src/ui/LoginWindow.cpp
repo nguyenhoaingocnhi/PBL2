@@ -65,6 +65,7 @@ LoginWindow::LoginWindow(QWidget* parent) : QWidget(parent) {
     addText("Dành cho quản trị viên trung tâm", "#586B89", {609, 175, 398, 30}, 16);
 
     usernameEdit = new QLineEdit(this);
+    usernameEdit->setObjectName("adminUsername");
     usernameEdit->setPlaceholderText("Nhập tên tài khoản");
     usernameEdit->setAccessibleName("Tài khoản");
     addText("Tài khoản", "#20285C", {609, 238, 395, 25}, 15, QFont::DemiBold);
@@ -73,6 +74,7 @@ LoginWindow::LoginWindow(QWidget* parent) : QWidget(parent) {
     usernameError = addText("", "#BE2347", {610, 321, 387, 24}, 13);
 
     passwordEdit = new QLineEdit(this);
+    passwordEdit->setObjectName("adminPassword");
     passwordEdit->setPlaceholderText("Nhập mật khẩu");
     passwordEdit->setAccessibleName("Mật khẩu");
     passwordEdit->setEchoMode(QLineEdit::Password);
@@ -106,6 +108,7 @@ LoginWindow::LoginWindow(QWidget* parent) : QWidget(parent) {
     });
 
     auto* login = new QPushButton("Đăng nhập", this);
+    login->setObjectName("adminLogin");
     login->setCursor(Qt::PointingHandCursor);
     login->setStyleSheet(
         "QPushButton { color:white; border:0; border-radius:12px;"

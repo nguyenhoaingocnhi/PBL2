@@ -3,6 +3,7 @@
 #include <QColor>
 #include <QComboBox>
 #include <QFrame>
+#include <QSet>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -61,12 +62,16 @@ void setTabCounts(QVector<QPushButton*> tabs, QVector<int> counts);
 // Cột phụ vẫn xem được trong hộp thoại chi tiết khi cửa sổ hẹp.
 class AdaptiveTable : public QTableWidget {
     QVector<QPair<int, int>> minimumWidths;
+    QSet<int> unavailableColumns;
+    void updateColumns();
 
 public:
     AdaptiveTable(int columns, QWidget* parent, QVector<QPair<int, int>> widths);
+    void setColumnAvailable(int column, bool available);
 
 protected:
     void resizeEvent(QResizeEvent* event) override;
+    void paintEvent(QPaintEvent* event) override;
 };
 
 void styleTable(QTableWidget* table, QString accent = BLUE);

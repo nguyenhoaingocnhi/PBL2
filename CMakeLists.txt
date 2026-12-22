@@ -68,13 +68,31 @@ add_test(NAME storage_recovery_tests COMMAND storage_recovery_tests)
 if(BUILD_QT_APP)
     find_package(Qt6 QUIET COMPONENTS Widgets)
     if(Qt6_FOUND)
-        add_executable(PBL2App WIN32 src/main.cpp src/ui/LoginWindow.cpp src/ui/MainWindow.cpp
-                       src/ui/ManagementUi.cpp src/ui/AdminDialogs.cpp
-                       src/ui/ContractPage.cpp src/ui/StatisticsView.cpp icons.qrc)
-        set_target_properties(PBL2App PROPERTIES AUTOMOC ON AUTOUIC ON AUTORCC ON
-                              AUTOGEN_BUILD_DIR "${qt_build_dir}/PBL2App_autogen")
-        target_include_directories(PBL2App PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/src/ui)
-        target_link_libraries(PBL2App PRIVATE tutorfinder_core Qt6::Widgets)
+        add_library(tutorflow_widgets STATIC
+            src/ui/LoginWindow.cpp src/ui/MainWindow.cpp src/ui/ManagementUi.cpp
+            src/ui/AdminDialogs.cpp src/ui/ContractPage.cpp src/ui/StatisticsView.cpp)
+        target_include_directories(tutorflow_widgets PUBLIC ${CMAKE_SOURCE_DIR}/src/ui)
+        target_link_libraries(tutorflow_widgets PUBLIC tutorfinder_core Qt6::Widgets)
+        set_target_properties(tutorflow_widgets PROPERTIES AUTOMOC ON AUTOUIC ON
+                              AUTOGEN_BUILD_DIR "${qt_build_dir}/tutorflow_widgets_autogen")
+
+        # Mỗi chương trình nạp trực tiếp tài nguyên biểu tượng của Qt.
+        function(link_tutorflow_ui target)
+            target_sources(${target} PRIVATE icons.qrc)
+            set_target_properties(${target} PROPERTIES AUTORCC ON
+                                  AUTOGEN_BUILD_DIR "${qt_build_dir}/${target}_autogen")
+            target_link_libraries(${target} PRIVATE tutorflow_widgets)
+        endfunction()
+
+        add_executable(PBL2App WIN32 src/main.cpp)
+        link_tutorflow_ui(PBL2App)
+        foreach(page contract admin)
+            set(test "${page}_ui_tests")
+            add_executable(${test} "${test_source_dir}/tests/${page}_ui_test.cpp")
+            link_tutorflow_ui(${test})
+            add_test(NAME ${test} COMMAND ${test})
+            set_tests_properties(${test} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+        endforeach()
     else()
         message(WARNING "Qt6 not found. Skipping desktop app build.")
     endif()

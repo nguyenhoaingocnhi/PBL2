@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iomanip>
+#include <map>
 #include <sstream>
 
 using namespace std;
@@ -110,19 +111,6 @@ bool meetsCriteria(Student& student, Tutor& tutor, const TutorCriteria& profile,
 Vector<string> commonHours(Student& student, Tutor& tutor) {
     auto common = ScheduleUtils::commonSlots(student.getAvailableSchedule(), tutor.getAvailability());
     return ScheduleUtils::freeSlots(common, {});
-}
-
-double dayCoverage(const ScheduleUtils::Slot& requested, const Vector<ScheduleUtils::Slot>& windows) {
-    // Mỗi ngày chỉ xếp một buổi. Hai khoảng rời nhau không cộng dồn để tính điểm.
-    int longest = 0;
-    for (const auto& slot : windows) {
-        if (slot.day != requested.day) continue;
-        int minutes = min(requested.end, slot.end) - max(requested.start, slot.start);
-        longest = max(longest, minutes);
-    }
-    if (longest < ScheduleUtils::kMinLessonMinutes) return 0.0;
-    if (!requested.hasTime) return 1.0;
-    return static_cast<double>(longest) / (requested.end - requested.start);
 }
 
 struct LocationMatch {
@@ -352,14 +340,30 @@ double MatchingService::calculatePriceScore(long long tutorRate, long long stude
 double MatchingService::calculateScheduleScore(string studentSchedule, string tutorAvailability) {
     if (TextUtils::trim(studentSchedule).empty()) return 10.0;
 
-    auto requested = ScheduleUtils::parseSlots(studentSchedule);
+    auto requested = ScheduleUtils::parseWindows(studentSchedule);
     if (requested.empty()) return 0.0;
 
-    // Lấy trung bình tỷ lệ đáp ứng của tất cả các ngày học sinh đã chọn.
-    auto windows = ScheduleUtils::parseWindows(tutorAvailability);
-    double coverage = 0.0;
-    for (auto& window : requested) {
-        coverage += dayCoverage(window, windows);
+    // Một lớp chỉ có một buổi mỗi thứ. Các khung cùng thứ là các lựa chọn thay thế.
+    // Mỗi ngày được chấm một lần, so với khung dài nhất mà học sinh đăng ký hôm đó.
+    struct Day {
+        int longestRequested = 0;
+        int longestCommon = 0;
+        bool flexible = false;
+    };
+    map<string, Day> days;
+    for (const auto& window : requested) {
+        auto& day = days[window.day];
+        day.longestRequested = max(day.longestRequested, window.end - window.start);
+        day.flexible = day.flexible || !window.hasTime;
     }
-    return roundScore(20.0 * coverage / requested.size());
+    for (const auto& slot : ScheduleUtils::commonSlots(studentSchedule, tutorAvailability)) {
+        auto& day = days[slot.day];
+        day.longestCommon = max(day.longestCommon, slot.end - slot.start);
+    }
+    double coverage = 0.0;
+    for (const auto& [key, day] : days) {
+        if (day.longestCommon < ScheduleUtils::kMinLessonMinutes) continue;
+        coverage += day.flexible ? 1.0 : static_cast<double>(day.longestCommon) / day.longestRequested;
+    }
+    return roundScore(20.0 * coverage / days.size());
 }

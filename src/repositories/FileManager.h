@@ -26,8 +26,9 @@ public:
     static Vector<Tutor*> loadTutors();
     static Vector<TutoringClass*> loadClasses();
 
-    // Bật sau khi giao diện đã nạp đủ ba danh sách. Không ghi đè tệp bị sửa ngoài phiên.
+    // Bảo vệ cả ba danh sách đã nạp và sổ thu của cùng phiên đăng nhập.
     static bool protectLoadedFiles();
+    static bool readContractFile(string& text, string& error);
 
     // Trả về bản sao để giao diện không phải giữ con trỏ vào dữ liệu lưu trữ.
     static Vector<Student> deletedStudents();
@@ -59,5 +60,5 @@ public:
     static string recoveryError();
 
 private:
-    static bool writeFileAtomically(string path, string_view content);
+    static bool writeFileAtomically(string path, string_view content, bool checkSession = false);
 };

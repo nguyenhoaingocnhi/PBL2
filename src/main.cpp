@@ -11,8 +11,29 @@
 #include <QDir>
 #include <QCoreApplication>
 #include <QStringList>
+#include <QTranslator>
 
 namespace {
+// Qt có thể dùng nút mặc định tiếng Anh ngay cả khi ngày tháng đã ở định dạng Việt Nam.
+class VietnameseButtons final : public QTranslator {
+public:
+    bool isEmpty() const override { return false; }
+
+    QString translate(const char* context, const char* source, const char*, int) const override {
+        const auto scope = QLatin1String(context);
+        if (scope != "QPlatformTheme" && scope != "QDialogButtonBox" && scope != "QMessageBox") return {};
+        QString name = QString::fromLatin1(source).remove('&');
+        if (name == "Yes") return "Có";
+        if (name == "No") return "Không";
+        if (name == "OK") return "Đồng ý";
+        if (name == "Cancel") return "Hủy";
+        if (name == "Close") return "Đóng";
+        if (name == "Save") return "Lưu";
+        if (name == "Open") return "Mở";
+        return {};
+    }
+};
+
 // Chặn cả chú thích do Qt tự tạo cho điều khiển và nội dung bị cắt.
 class ToolTipFilter final : public QObject {
     bool eventFilter(QObject* target, QEvent* event) override {
@@ -31,6 +52,8 @@ class ToolTipFilter final : public QObject {
 
 int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
+    VietnameseButtons buttons;
+    app.installTranslator(&buttons);
     ToolTipFilter toolTipFilter;
     app.installEventFilter(&toolTipFilter);
     QCoreApplication::setOrganizationName("TutorFlow");
@@ -38,8 +61,8 @@ int main(int argc, char* argv[]) {
 
     // Ưu tiên dữ liệu đi kèm chương trình khi chạy từ một thư mục khác.
     QDir appDir(QCoreApplication::applicationDirPath());
-    QStringList folders = {appDir.absoluteFilePath(".."), appDir.absolutePath(),
-                           QDir::currentPath(), appDir.absoluteFilePath("../..")};
+    QStringList folders = {appDir.absolutePath(), appDir.absoluteFilePath(".."),
+                           appDir.absoluteFilePath("../.."), QDir::currentPath()};
     bool ready = false;
     for (auto& folder : folders) {
         QDir project(folder);

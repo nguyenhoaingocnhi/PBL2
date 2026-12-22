@@ -2,9 +2,25 @@
 
 TutorFlow là ứng dụng máy tính dành cho **quản trị viên** trung tâm gia sư. Quản trị viên quản lý hồ sơ, tìm gia sư, xếp lớp, theo dõi hợp đồng và ghi nhận thanh toán. Ứng dụng dùng C++17, Qt 6 Widgets, CMake và lưu dữ liệu trong thư mục `data`.
 
+## Chọn đúng bản trước khi chạy
+
+**Tải mới từ GitHub trên Windows** · Giải nén toàn bộ dự án hoặc clone kho, mở [run_app.bat](run_app.bat) và đăng nhập bằng tài khoản mô phỏng `admin` với mật khẩu `PBL2demo`. Máy cần [CMake, trình biên dịch C++17 và Qt 6 Widgets](#biên-dịch-và-chạy). Lần chạy đầu chỉ sao chép bộ mẫu khi `data` chưa có gì ngoài thư mục `demo`. Chỉ dùng tài khoản công khai này để trình diễn.
+
+**Khi cập nhật bản cũ** · Sao lưu thư mục `data` ra ngoài dự án trước khi kéo thay đổi. Bản mới đã ngừng theo dõi năm tệp TXT vận hành. Nếu đã dùng tài khoản cũ cho dữ liệu riêng, hãy đổi mật khẩu quản trị.
+
+| Nhu cầu | Cách thực hiện |
+|---|---|
+| Làm việc tại trung tâm | Mở [run_app.bat](run_app.bat) tại thư mục dự án và đăng nhập bằng tài khoản quản trị hiện có. |
+| Tạo bản trình diễn để gửi | Chạy `python -X utf8 tools/package_demo.py`. Giải nén `dist/TutorFlow-demo.zip` vào một thư mục riêng. |
+| Kiểm tra nội bộ | Chạy `ctest --test-dir build --output-on-failure` sau khi biên dịch đầy đủ. Các phép thử ghi dữ liệu vào thư mục tạm. |
+
+Bản ZIP chứa mã nguồn, công cụ, tài nguyên và dữ liệu mô phỏng do [generate_demo.py](tools/generate_demo.py) tạo mới. Máy chạy bản này cần bộ công cụ biên dịch và Qt như hướng dẫn bên dưới. Không giải nén vào thư mục đang làm việc. Tạo gói lần nữa sẽ thay thế bản ZIP trong `dist`.
+
+**Khi chia sẻ**, chỉ gửi bản ZIP mô phỏng. Tệp `data/admin.txt` và bốn tệp dữ liệu vận hành có thể đã được theo dõi trong Git. Quy tắc bỏ qua tệp mới và loại dữ liệu khỏi `git archive` không xóa lịch sử Git. Giới hạn quyền đọc và ghi thư mục làm việc cho người quản trị vì các hồ sơ và phiếu thu được lưu ở dạng văn bản.
+
 ## Chạy thử khi trình bày
 
-1. Mở [run_app.bat](run_app.bat) trên Windows và đăng nhập. Gói trình diễn dùng tài khoản riêng `admin` với mật khẩu `PBL2demo`. Bản làm việc trên máy dùng tài khoản quản trị hiện tại.
+1. Mở `TutorFlow/run_app.bat` trong bản đã giải nén trên Windows và đăng nhập. Gói trình diễn dùng tài khoản riêng `admin` với mật khẩu `PBL2demo`. Bản làm việc trên máy dùng tài khoản quản trị hiện tại.
 2. Bấm vào ô hoặc dòng **Ghi nhớ tài khoản** để điền sẵn tên đăng nhập sau khi đăng nhập thành công. Bỏ chọn để xóa tên đã lưu. Mật khẩu luôn phải nhập lại.
 3. Từ **Tổng quan**, mở **Tìm gia sư**, chọn học sinh và môn, so sánh giờ trống và điểm. Chọn gia sư rồi tạo lớp từ giờ rảnh chung.
 4. Quay lại **Tổng quan**, mở hợp đồng từ dòng lớp vừa tạo. Đóng cửa sổ chi tiết, đặt phí dịch vụ rồi ghi nhận một khoản thu. Đối chiếu doanh thu ở **Thống kê**.
@@ -14,6 +30,8 @@ Mỗi thư mục dữ liệu chỉ mở được một phiên TutorFlow. Để �
 Ứng dụng lưu thay đổi trong thư mục `data` sau khi thao tác thành công. Đăng xuất không đặt lại dữ liệu.
 
 ## Từ hồ sơ đến lớp học
+
+Trong **Học sinh**, **Gia sư**, **Lớp học** và **Hợp đồng**, nhập từ khóa hoặc chọn mã rồi bấm **Tìm kiếm** hoặc nhấn **Enter** trong ô nhập. Chọn **Xóa bộ lọc** để xem lại tất cả.
 
 1. Trong **Học sinh** hoặc **Gia sư**, nhập thông tin cá nhân, chọn khu vực và lịch rảnh. Nếu hai học sinh dùng chung số điện thoại của phụ huynh, kiểm tra và xác nhận khi được hỏi.
 2. Với học sinh, chọn năm sinh để ứng dụng gợi ý khối theo năm học bắt đầu vào tháng 9. Có thể sửa khối từ 1 đến 12 nếu học sớm hoặc muộn. Đổi ngày, tháng sinh hoặc mở lại hồ sơ vẫn giữ khối đã chọn. Với gia sư, khai báo môn dạy, khối và học phí theo giờ.
@@ -28,7 +46,7 @@ Vào ngày **1/9** hằng năm, học sinh lên một khối, tối đa khối 1
 
 Với hồ sơ cũ chưa có mốc, ứng dụng lấy khối đang lưu làm khối của năm học hiện tại trong lần mở đầu tiên. Khi bạn chỉnh khối thành công, lần lên khối tiếp theo sẽ tính từ khối vừa chọn. Bảng học sinh, phần tìm gia sư và biểu đồ thống kê dùng cùng khối hiện tại.
 
-- Lớp đang mở lên khối cùng học sinh nếu gia sư đăng ký dạy khối mới và các môn vẫn phù hợp. Nếu cần xem lại thỏa thuận, lớp giữ khối đang dạy và hiện chữ **(cũ)**. Khi gia sư đăng ký thêm khối hiện tại của học sinh và các môn vẫn phù hợp, lớp cập nhật khối cùng lúc với hồ sơ gia sư.
+- Lớp đang mở lên khối cùng học sinh nếu gia sư đăng ký dạy khối mới và các môn vẫn phù hợp. Nếu cần xem lại thỏa thuận, lớp giữ khối đang dạy và hiện chữ **(cũ)**. Khi gia sư bổ sung khối hoặc môn còn thiếu và đủ điều kiện dạy toàn bộ môn ở khối hiện tại, lớp cập nhật khối cùng lúc với hồ sơ gia sư.
 - Lớp đã khóa hiển thị khối lúc khóa và khối hiện tại của học sinh, ví dụ **3 → 5**. Khối của lớp chỉ thay đổi khi mở khóa thành công. Việc lên khối không tự mở khóa hồ sơ, hủy hợp đồng hay thay đổi khoản thu.
 
 ### Xem chi tiết hồ sơ
@@ -42,11 +60,11 @@ Cuộn xuống **Lớp đang học** hoặc **Lớp đang dạy** để xem mã 
 
 ### Lịch dạy và học
 
-- Trong hồ sơ học sinh, bấm **Chọn giờ** để thêm nhiều khung rảnh, kể cả nhiều khung trong cùng một ngày. Khi tạo học sinh cần ít nhất **2 khung cho mỗi môn** (ví dụ: 2 môn cần 4 khung). Có thể dùng chung giờ cho nhiều ngày. Bỏ chọn **Cả ngày** nếu rảnh cả ngày.
+- Trong hồ sơ học sinh, bấm **Chọn giờ** để thêm nhiều khung rảnh, kể cả nhiều khung trong cùng một ngày. Khi thêm học sinh, mỗi môn cần **2 khung**, mỗi khung kéo dài tối thiểu **60 phút**. Hai môn cần ít nhất 4 khung. Tích **Cả ngày** nếu học sinh rảnh cả ngày. Hồ sơ cũ có ít khung hơn vẫn có thể chỉnh sửa. Khi thêm gia sư, hãy chọn ít nhất một khung đủ 60 phút.
 - Gia sư vẫn chọn tối đa một khung cho mỗi ngày. Nếu lịch lớp chỉ ghi thứ mà thiếu giờ, ứng dụng dành cả ngày đó cho lớp.
 - Khi ghép, ứng dụng trừ lịch bận của cả hai bên và liệt kê các khoảng trống chung từ **60 phút liên tục**. Ví dụ, hai bên rảnh thứ Hai từ 14:00 đến 21:00, gia sư bận từ 16:00 đến 18:00. Có thể chọn khung 14:00–16:00 hoặc 18:00–21:00. Mỗi lớp vẫn chỉ xếp một buổi mỗi ngày.
 - Nếu một bên đã đặt giờ, buổi học phải ghi giờ cụ thể. Hai buổi có thể nối tiếp nhau. Mỗi buổi mới hoặc đổi giờ phải dài ít nhất 60 phút. Buổi ngắn đã lưu được giữ lại nếu không đổi thứ và giờ.
-- **Học từ ngày** là ngày sớm nhất có thể học. Ứng dụng gợi ý một buổi tối đa 90 phút. Dòng **Buổi đầu tiên** cho biết ngày bắt đầu thực tế theo lịch tuần.
+- **Học từ ngày** là ngày sớm nhất có thể học. Ứng dụng gợi ý một buổi tối đa 90 phút. Dòng **Buổi đầu tiên** cho biết ngày bắt đầu thực tế theo lịch tuần. Nếu giờ bắt đầu vừa trôi qua khi bạn bấm lưu, ứng dụng hiện ngày mới để bạn kiểm tra và xác nhận lại.
 - Trong **Lớp học**, tìm theo thứ hoặc giờ, chẳng hạn `T2`, `18:00` hay `T2, T4` nếu hai ngày được gộp trên bảng. Ô **Lịch học** tìm theo cả chuỗi đã lưu và cách hiển thị. Bấm **Xóa bộ lọc** để xem lại toàn bộ danh sách.
 
 ### Thao tác trên lớp học
@@ -65,16 +83,18 @@ Các bảng lớp học, học sinh và gia sư hiển thị **Khối** và **M�
 
 **Bổ sung môn** chỉ hiện khi cả hai hồ sơ đều mở khóa và gia sư dạy được môn còn thiếu ở đúng khối. Lớp giữ các môn cũ, học phí theo giờ và hợp đồng. Khi ghép mới, ứng dụng kiểm tra xem học sinh và gia sư đã có lớp đang mở với nhau hay chưa.
 
-**Đổi ngày bắt đầu** chỉ áp dụng khi lớp đang mở, ngày bắt đầu cũ còn ở tương lai và hợp đồng chưa từng có phiếu thu. Phiếu đã hủy vẫn thuộc lịch sử thu tiền. Ngày mới phải từ hôm nay trở đi. Kiểm tra lại **Buổi đầu tiên** khi đổi ngày hoặc lịch tuần.
+**Đổi ngày bắt đầu** chỉ áp dụng khi lớp đang mở, ngày bắt đầu cũ còn ở tương lai và hợp đồng chưa từng có phiếu thu. Phiếu đã hủy vẫn thuộc lịch sử thu tiền. Ngày mới phải từ hôm nay trở đi. Khi đã ghi nhận phiếu và lớp chưa bắt đầu, lịch mới phải có buổi học đúng thứ của ngày bắt đầu đã chốt. Kiểm tra lại **Buổi đầu tiên** khi đổi ngày hoặc lịch tuần.
+
+Khi sửa lớp, mục **Lưu ý** chỉ hiện nếu lớp đó có thông tin cần đối chiếu, như trùng môn, lệch lịch hoặc vượt ngân sách. Bạn vẫn có thể xem hợp đồng ngay trên dòng của lớp đó. Ứng dụng tự kiểm tra xung đột khi xếp lớp và giữ nguyên lịch sử thu tiền.
 
 ### Khóa và mở khóa lớp
 
-Bấm **ổ khóa** một lần trong **Tổng quan**, **Lớp học** hoặc **Hợp đồng** để đổi trạng thái. Bấm lại để đảo ngược thao tác.
+Bấm **ổ khóa** một lần trong **Tổng quan**, **Lớp học** hoặc **Hợp đồng** để đổi trạng thái. Đọc thông báo xác nhận về số tiền còn phải thu trước khi đồng ý.
 
 - **Khóa lớp** chuyển hợp đồng sang **Đã hủy**. Lịch của lớp được giải phóng.
-- **Mở khóa lớp** chuyển hợp đồng cũ sang **Có hiệu lực** ngay. Lớp giữ môn và lịch cũ, cập nhật khối theo học sinh. Trạng thái khóa của hồ sơ học sinh và gia sư được giữ nguyên.
+- **Mở khóa lớp** khôi phục hiệu lực hợp đồng khi lớp vượt qua kiểm tra. Lớp giữ môn và lịch cũ, cập nhật khối nếu gia sư dạy được đầy đủ các môn ở khối mới. Trạng thái khóa của hai hồ sơ được giữ nguyên.
 
-Khi mở lại lớp, ứng dụng không yêu cầu ghép lại. Nếu lịch cũ trùng với lớp khác, bạn có thể bấm **bút chì** trong **Lớp học** để đổi lịch sau.
+Trước khi mở lại, cần kiểm tra trùng môn, cặp học sinh và gia sư, sĩ số, giờ bận và lịch rảnh hiện tại. Nếu lịch trùng, hãy điều chỉnh lớp đang mở hoặc cập nhật lịch rảnh theo thỏa thuận thực tế rồi thử lại. Lớp đang khóa chỉ cho xem.
 
 Khóa và mở khóa lớp giữ nguyên mã lớp, mã hợp đồng, học phí, phí dịch vụ và lịch sử phiếu thu. Các phiếu thu hợp lệ vẫn tính vào doanh thu.
 
@@ -97,8 +117,8 @@ Khóa hồ sơ tạm dừng ghép mới và bổ sung môn. Các lớp hiện c�
 | Hồ sơ | Trạng thái | Điều kiện |
 |---|---|---|
 | Học sinh | Đã ghép đủ | Hồ sơ chưa khóa và tất cả môn đã đăng ký đều có gia sư |
-| Học sinh | Cần ghép | Học sinh chưa khóa còn thiếu gia sư cho ít nhất một môn hoặc chưa đăng ký môn |
-| Học sinh | Hết lịch rảnh | Còn môn chưa ghép nhưng các khung rảnh đều đã được dùng |
+| Học sinh | Cần ghép | Hồ sơ chưa khóa còn môn cần ghép và còn giờ rảnh phù hợp về thời lượng, hoặc chưa đăng ký môn |
+| Học sinh | Hết lịch rảnh | Còn môn chưa ghép và không còn khoảng trống đủ 60 phút sau khi trừ lịch lớp đang mở |
 | Học sinh | Đã khóa | Tạm dừng tìm gia sư cho học sinh này |
 | Gia sư | Sẵn sàng | Đã mở khóa, có môn và khối dạy, học phí dương, dưới 8 học sinh và còn ít nhất một khoảng rảnh đủ 60 phút |
 | Gia sư | Đã khóa | Tạm dừng nhận lớp mới |
@@ -108,7 +128,9 @@ Khóa hồ sơ tạm dừng ghép mới và bổ sung môn. Các lớp hiện c�
 | Hợp đồng | Có hiệu lực | Còn hiệu lực, được ghi nhận thêm tiền nếu còn phải thu |
 | Hợp đồng | Đã hủy | Ngừng thu, giữ lịch sử thanh toán |
 
-Trong danh sách **Gia sư**, thẻ **Tất cả** hiển thị cả gia sư **Chưa sẵn sàng**. Cột **Lý do** cho biết vì sao gia sư chưa thể nhận lớp, bao gồm cả trường hợp đã hết lịch rảnh. Trang **Tổng quan**, **Gia sư** và **Thống kê** gộp các lý do này vào **Chưa sẵn sàng** và cập nhật số liệu khi lớp được tạo, chỉnh sửa, khóa hoặc mở khóa.
+Khi học sinh **Hết lịch rảnh**, trang **Tìm gia sư** vẫn kiểm tra khả năng bổ sung môn vào lớp đang học. Nếu đủ điều kiện, chọn **Sửa lớp** và tích môn cần bổ sung. Nếu thiếu giờ, chọn **Sửa hồ sơ** để cập nhật lịch.
+
+Trên màn hình hẹp, một số cột phụ được ẩn để ưu tiên tên, trạng thái và thao tác. Bấm biểu tượng **mắt** để xem đủ thông tin. Trong danh sách **Gia sư**, thẻ **Tất cả** hiển thị cả gia sư **Chưa sẵn sàng**. Cột **Lý do** cho biết vì sao gia sư chưa thể nhận lớp, bao gồm cả trường hợp đã hết lịch rảnh. Trang **Tổng quan**, **Gia sư** và **Thống kê** gộp các lý do này vào **Chưa sẵn sàng** và cập nhật số liệu khi lớp được tạo, chỉnh sửa, khóa hoặc mở khóa.
 
 ## Địa chỉ và khu vực
 
@@ -122,7 +144,7 @@ Trong danh sách **Gia sư**, thẻ **Tất cả** hiển thị cả gia sư **C
 |---|---|---|
 | Học phí | 45 | 45 điểm khi học phí bằng hoặc dưới 80% ngân sách, 40 điểm khi cao hơn nhưng vẫn trong ngân sách. Ngân sách bằng 0 được xem là chưa khai báo và tính 22 điểm |
 | Kinh nghiệm | 25 | Dưới 1 năm được 5 điểm. Từ 1, 3, 5 và 10 năm lần lượt được 10, 15, 20 và 25 điểm |
-| Lịch dạy | 20 | Lấy khoảng trống chung dài nhất đủ 60 phút của từng ngày, chia cho thời gian học sinh đăng ký rồi tính trung bình các ngày và nhân 20. Ngày linh hoạt tính đủ khi có một khoảng phù hợp |
+| Lịch dạy | 20 | Mỗi thứ chỉ tính một lần. Chia khoảng trống chung dài nhất đủ 60 phút cho khung đăng ký dài nhất của học sinh hôm đó. Thứ thiếu giờ chung được 0. Ngày linh hoạt có giờ chung được tính đủ. Lấy trung bình các thứ rồi nhân 20 |
 | Khu vực | 10 | `10 / (1 + d / 10)` với `d` là số km đến khu vực dạy gần nhất, làm tròn 1 chữ số thập phân. Thiếu khu vực được 5 điểm |
 
 Học sinh rảnh thứ Hai 18:00–20:00 và gia sư rảnh 19:00–21:00 cùng ngày thì giờ chung là 19:00–20:00. Nếu đây là buổi duy nhất, điểm lịch là 10/20.
@@ -143,6 +165,8 @@ Trong **Hợp đồng**, bấm biểu tượng **mắt** hoặc nhấp đúp và
 4. Nếu ghi nhầm, mở **Chi tiết hợp đồng**, bấm **Hủy phiếu thu**, chọn phiếu, nhập lý do và xác nhận. Phiếu vẫn giữ mã, ngày, số tiền và ghi chú gốc. Chi tiết hợp đồng và bản PDF hiển thị thêm ngày và lý do hủy. Mỗi phiếu chỉ hủy được một lần.
 
 Hủy phiếu làm giảm doanh thu của **tháng thu ban đầu**. Nếu hợp đồng còn hiệu lực, số tiền tương ứng trở lại phần còn phải thu. Nếu hợp đồng đã hủy, vẫn có thể hủy phiếu ghi nhầm và công nợ vẫn bằng 0. Bảng hợp đồng, cửa sổ chi tiết và bản PDF đều cho biết lớp đã khóa.
+
+Các **hợp đồng riêng** của học sinh hoặc gia sư từ phiên bản cũ có bộ lọc theo loại. Các khoản thu của chúng được cộng nhất quán ở **Hợp đồng** và **Thống kê**. Nếu mã hợp đồng hiện tại xung đột với bản lưu trữ, ứng dụng chặn ghi sổ để đối chiếu. Nếu sổ không đọc được, các chỉ số tiền không khả dụng được đánh dấu bằng dấu gạch ngang.
 
 ## Thống kê và dữ liệu mẫu
 
@@ -174,7 +198,7 @@ Chạy `python -X utf8 tools/generate_demo.py` để tạo lại bốn tệp m�
 
 ## Đọc mã từ một ví dụ ghép lớp
 
-Với bộ dữ liệu ban đầu, chọn học sinh `SV001` Đặng Hoàng Phúc và môn Ngữ văn. Gia sư `GS010` Đỗ Thanh Vy dạy khối 12 với mức 170.000 đồng/giờ, trong ngân sách 200.000 đồng/giờ của học sinh.
+Với bộ dữ liệu mô phỏng, chọn học sinh `SV001` Đặng Hoàng Phúc và môn Ngữ văn. Gia sư `GS010` Đỗ Thanh Vy dạy khối 12 với mức 170.000 đồng/giờ, trong ngân sách 200.000 đồng/giờ của học sinh.
 
 1. [FileManager::loadStudents](src/repositories/FileManager.cpp) đọc sáu cột đầu vào `PersonInfo`, rồi đọc khối, môn và lịch vào `StudentProfile`. [Student](src/entities/Student.h) kế thừa [Person](src/entities/Person.h). Gọi `toString()` qua tham chiếu `Person&` sẽ dùng cách ghi của học sinh hoặc gia sư tùy đối tượng thực tế. Có thể chạy ví dụ này trong `testEntityRows` ở [bộ kiểm thử](tests/backend_test.cpp).
 2. Khi quản trị viên chọn Ngữ văn, [MatchingService](src/services/MatchingService.cpp) kiểm tra gia sư có dạy môn và khối đó, có lịch phù hợp và đáp ứng ngân sách hay không. Chỉ gia sư đủ điều kiện mới được chấm điểm.
@@ -195,6 +219,8 @@ ctest --test-dir build --output-on-failure
 
 Trên Windows, chạy `run_app.bat` để biên dịch cập nhật rồi mở ứng dụng. Nếu mở trực tiếp `build/PBL2App.exe`, hãy biên dịch lại sau khi sửa mã nguồn. Nếu CMake chưa tìm được Qt, thêm `-DCMAKE_PREFIX_PATH=<đường dẫn Qt6>` vào lệnh cấu hình. Để chỉ kiểm thử backend, cấu hình với `-DBUILD_QT_APP=OFF`.
 
+Khi có Qt, CTest chạy bốn bộ kiểm thử, gồm nghiệp vụ, phục hồi khi ghi tệp, giao diện hợp đồng và quy trình admin. Các ca giao diện chạy ẩn với dữ liệu riêng. Với trình tạo nhiều cấu hình, thêm `--config Release` khi biên dịch và `-C Release` khi chạy CTest.
+
 Biểu tượng trong thanh điều hướng, tiêu đề và nút thao tác dùng chung bộ [Lucide](https://lucide.dev/). Các tệp được đóng gói trong tài nguyên Qt kèm [giấy phép](assets/lucide/LICENSE) và dùng được khi ngoại tuyến.
 
 ## Kiểm tra tính nhất quán của dữ liệu
@@ -212,14 +238,14 @@ Công cụ kiểm tra mã trùng trên toàn tệp và tính cả lớp đã kh�
 ## Lưu dữ liệu và khôi phục khi gặp lỗi
 
 - Mỗi thư mục `data` chỉ mở một phiên TutorFlow. Khi tạo, khóa hoặc mở khóa lớp, ứng dụng chuẩn bị tệp tạm và bản sao của các tệp liên quan trước khi thay dữ liệu gốc. Nếu việc ghi bị ngắt, lần mở sau ứng dụng kiểm tra nhật ký để hoàn tác lần ghi dở hoặc giữ kết quả đã lưu xong.
-- Nếu thấy cảnh báo khóa lưu, hãy sao lưu toàn bộ thư mục `data`, kể cả các tệp `.tutorflow_*`, `.stage` và `.backup`. Kiểm tra lỗi được báo rồi mở lại ứng dụng. Khi dữ liệu hợp đồng đã thay đổi kể từ lần đọc gần nhất, hãy tải lại danh sách trước khi ghi tiếp.
+- Nếu thấy cảnh báo khóa lưu, hãy sao lưu toàn bộ thư mục `data`, kể cả các tệp `.tutorflow_*`, `.stage` và `.backup`. Kiểm tra lỗi được báo rồi mở lại ứng dụng. Nếu một tệp bị sửa từ chương trình khác trong phiên, ứng dụng chặn ghi khi phát hiện thay đổi. Đối chiếu bản trên đĩa rồi đăng xuất và đăng nhập lại để nạp lại toàn bộ bốn tệp. Tránh mở và sửa TXT trong lúc TutorFlow đang chạy.
 - Sao lưu trước khi nâng cấp hoặc thay dữ liệu. Dùng bản sao riêng khi chạy phiên bản cũ để tránh mất thông tin khóa hồ sơ, khóa lớp hoặc phiếu đã hủy.
 
 ### Dữ liệu từ phiên bản cũ
 
 Ứng dụng xếp lớp có trạng thái cũ **Hoàn thành** hoặc **Đã khóa** vào nhóm **Đã khóa**, kể cả khi dòng dữ liệu chưa có tiền tố. Hợp đồng còn hiệu lực của các lớp này tự chuyển sang **Đã hủy**. Mã hợp đồng, phí và phiếu thu được giữ nguyên. Với lớp đang mở, ứng dụng tự khôi phục cả hợp đồng từng bị hủy riêng (`MANUAL`). Ứng dụng đối chiếu khi đọc và lưu kết quả sau khi kiểm tra thành công toàn bộ dữ liệu hợp đồng.
 
-Nút **Dữ liệu cũ** chỉ hiện trên thanh bên khi còn hồ sơ học sinh, gia sư hoặc hợp đồng riêng đã xóa ở phiên bản trước. Tìm theo mã, tên hoặc số điện thoại, chọn dòng rồi bấm **Khôi phục**. Nếu một lớp thiếu hồ sơ đã xóa, hãy khôi phục hồ sơ trước khi mở khóa lớp. Các lớp đã xóa trước đây hiện ngay trong **Lớp học** với trạng thái **Đã khóa**.
+Nút **Dữ liệu cũ** chỉ hiện trên thanh bên khi còn hồ sơ học sinh, gia sư hoặc hợp đồng riêng đã xóa ở phiên bản trước. Tìm theo mã, tên hoặc số điện thoại, chọn dòng rồi bấm **Khôi phục**. Có thể tìm lớp đã khóa theo tên học sinh hoặc gia sư trong kho lưu trữ và xem lại chi tiết lớp. Hãy khôi phục các hồ sơ liên quan trước khi mở khóa lớp. Các lớp đã xóa trước đây hiện ngay trong **Lớp học** với trạng thái **Đã khóa**.
 
 ### Định dạng TXT
 
@@ -242,6 +268,10 @@ P|mã phiếu|mã hợp đồng|ngày thu|số tiền|ghi chú
 Hợp đồng của lớp đã khóa có hiệu lực bằng `0` và cột thứ 10 là `CLASS`. Hợp đồng của lớp đang mở có hiệu lực bằng `1` và chỉ có 9 cột. Ứng dụng vẫn đọc hợp đồng cũ đã hủy chỉ có 9 cột hoặc có cờ `MANUAL` rồi đồng bộ theo trạng thái của lớp.
 
 Phiếu đã hủy có thêm ba cột `VOID|ngày hủy|lý do` sau ghi chú. Phiếu cũ có 6 cột vẫn được tính vào số đã thu.
+
+Khi mở ứng dụng, mỗi lớp đang mở phải có đủ hai hồ sơ. Với lớp đã khóa, chương trình cũng tìm trong các hồ sơ đã lưu trữ ở phiên bản cũ. Nếu vẫn thiếu hồ sơ, ứng dụng báo lỗi và dừng đồng bộ tự động. Lớp đang mở vẫn hiện ở hồ sơ còn lại và giữ chỗ trên lịch. Khi thiếu gia sư, môn đó vẫn cần ghép.
+
+Ngày tạo và ngày cập nhật của lớp phải hợp lệ. Ngày cập nhật phải từ ngày tạo trở đi. Khi phát hiện ngày sai trong tệp lớp, ứng dụng dừng ghi để giữ nguyên dữ liệu gốc.
 
 Khi mở dữ liệu cũ hợp lệ, ứng dụng đồng bộ mã hợp đồng lớp và cập nhật mã liên kết của từng phiếu thu. Nếu lớp thiếu hợp đồng, ứng dụng lấy lại hợp đồng đã xóa trước đây hoặc tạo hợp đồng mới với phí dịch vụ 0 đồng. Hợp đồng của lớp đang khóa được ghi ở trạng thái **Đã hủy**. Nếu nhiều hợp đồng cùng cần một mã, ứng dụng dừng đồng bộ để kiểm tra.
 

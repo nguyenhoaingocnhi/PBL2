@@ -1,0 +1,5 @@
+# Loại dữ liệu vận hành khỏi bản xuất mã nguồn bằng git archive.
+data/*.txt export-ignore
+data/.tutorflow* export-ignore
+data/archive export-ignore
+*.bat text eol=crlf

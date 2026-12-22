@@ -6,7 +6,9 @@
 #include "TutoringClass.h"
 #include "Vector.h"
 
+#include <map>
 #include <optional>
+#include <set>
 #include <string>
 
 using namespace std;
@@ -14,6 +16,8 @@ using namespace std;
 // Ba danh sách thuộc về nơi gọi. ClassService cập nhật chúng cùng lúc khi xếp lớp.
 class ClassService {
 public:
+    enum class StudentState { Matched = 1, NeedsTutor, Locked, NoSchedule };
+
     ClassService(Vector<Student*>& students, Vector<Tutor*>& tutors, Vector<TutoringClass*>& classes);
 
     // Tính lại số học sinh của từng gia sư và các môn còn thiếu từ danh sách lớp đang mở.
@@ -24,6 +28,7 @@ public:
     int studentCountForTutor(const string& tutorId) const;
     bool canReceiveStudents(Tutor& tutor);
     string tutorBlockReason(Tutor& tutor);
+    StudentState studentState(Student& student);
     Vector<string> unmatchedSubjects(Student& student);
     Vector<string> studentFreeSlots(Student& student);
     Vector<string> tutorFreeSlots(Tutor& tutor);
@@ -48,6 +53,10 @@ public:
     bool restoreStudent(string id, string& error);
     bool restoreTutor(string id, string& error);
 
+    // Khóa hồ sơ chỉ dừng ghép mới, không thay đổi lớp hoặc hợp đồng đã lập.
+    bool setStudentLocked(Student& student, bool locked, string& error);
+    bool setTutorLocked(Tutor& tutor, bool locked, string& error);
+
     // Chỉ lưu hồ sơ mới nếu các lớp đang học vẫn hợp lệ.
     bool updateStudent(Student& student, Student proposed, string& error);
     bool updateTutor(Tutor& tutor, Tutor proposed, string& error);
@@ -59,7 +68,12 @@ public:
 
     bool validateExisting(TutoringClass& item, string& error);
     int countBrokenReferences();
-    int countInvalidClasses();
+    set<string> brokenLockedClassIds(Vector<TutoringClass>& locked);
+    // Cảnh báo đối chiếu thỏa thuận cũ không chặn việc sửa hồ sơ hoặc lên khối.
+    map<string, string> classWarnings();
+    map<string, string> blockingClassWarnings() const;
+    bool hasBlockingConflicts() const;
+    int countInvalidClasses(bool includeConflicts = true);
     int countDuplicateAssignments();
 
 private:

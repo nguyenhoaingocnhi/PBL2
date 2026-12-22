@@ -72,6 +72,7 @@
 #include <cmath>
 #include <QResizeEvent>
 #include <functional>
+#include <set>
 #include <utility>
 #include <QTime>
 #include <QTimer>
@@ -109,10 +110,6 @@ QString idError(QString id, QString prefix, QString what,
         return what + " " + id + QString::fromUtf8(" đã tồn tại, vui lòng nhập mã khác.");
     }
     return QString();
-}
-
-QString requiredError(QString v, QString what) {
-    return v.isEmpty() ? what + QString::fromUtf8(" không được để trống.") : QString();
 }
 
 QString nameError(QString name) {
@@ -246,6 +243,7 @@ QString dialogStyle() {
            "QLineEdit[invalid=\"true\"] { border:1px solid #D64545; background:#FEF2F2; }";
 }
 
+using StudentState = ClassService::StudentState;
 const QStringList STUDENT_FILTERS{
     "Tất cả", STUDENT_MATCHED, STUDENT_NEEDS_TUTOR, STUDENT_LOCKED, STUDENT_NO_SCHEDULE
 };
@@ -584,7 +582,19 @@ class ProfileNameCell final : public QWidget {
     AvatarCircle* avatar = nullptr;
     QLabel* fullName = nullptr;
     QLabel* phoneIcon = nullptr;
+
+    int nameHeight(int width) const {
+        return fullName->fontMetrics().boundingRect(
+            QRect(0, 0, qMax(width, 1), 1000), Qt::TextWordWrap, fullName->text()).height() + 2;
+    }
+
 public:
+    bool hasHeightForWidth() const override { return true; }
+    int heightForWidth(int width) const override {
+        const int reserved = avatar && width >= 148 ? 40 : 4;
+        return nameHeight(width - reserved) + (phoneIcon ? 20 : 0);
+    }
+
     ProfileNameCell(QString name, QString phone, bool showAvatar = false) {
         setAccessibleName(name);
         auto* l = new QHBoxLayout(this);
@@ -605,15 +615,17 @@ public:
         fullName->setTextFormat(Qt::PlainText);
         col->addWidget(fullName);
         if (!phone.isEmpty()) {
-            auto* subRow = new QHBoxLayout;
+            auto* phoneRow = new QWidget(this);
+            phoneRow->setFixedHeight(17);
+            auto* subRow = new QHBoxLayout(phoneRow);
             subRow->setContentsMargins(0, 0, 0, 0);
             subRow->setSpacing(4);
             phoneIcon = new QLabel(this);
             setLucide(phoneIcon, "phone", QColor(TEXT_MUTED), 12);
             subRow->addWidget(phoneIcon);
-            subRow->addWidget(label(phone, 11, false, TEXT_MUTED));
+            subRow->addWidget(label(phone, 12, false, TEXT_MUTED));
             subRow->addStretch();
-            col->addLayout(subRow);
+            col->addWidget(phoneRow);
         }
         col->addStretch();
         l->addLayout(col, 1);
@@ -625,7 +637,7 @@ protected:
         if (avatar) avatar->setVisible(showAvatar);
         int textWidth = width() - 4 - (showAvatar ? 36 : 0);
         if (phoneIcon) phoneIcon->setVisible(textWidth >= 96);
-        if (textWidth > 0) fullName->setFixedHeight(fullName->heightForWidth(textWidth));
+        if (textWidth > 0) fullName->setFixedHeight(nameHeight(textWidth));
         QWidget::resizeEvent(event);
     }
 };
@@ -665,7 +677,7 @@ void fitProfileColumns(QTableWidget* table, bool isTutor) {
         fix(7, 110);
         fix(8, 152);
     }
-    table->verticalHeader()->setDefaultSectionSize(isTutor ? 98 : 71);
+    table->verticalHeader()->setDefaultSectionSize(64);
 }
 
 QComboBox* combo(QStringList items, int width = 150) {
@@ -885,7 +897,7 @@ MainWindow::MainWindow(QWidget* parent, QString username)
     ClassService classService(students, tutors, classes);
     classService.synchronize();
     int brokenReferences = classService.countBrokenReferences();
-    int invalidClasses = classService.countInvalidClasses();
+    int invalidClasses = classService.countInvalidClasses(false);
     if (!FileManager::storageError().empty()) {
         QString issue = QString::fromStdString(FileManager::storageError());
         QTimer::singleShot(0, this, [this, issue]() {
@@ -1043,6 +1055,18 @@ Tutor* MainWindow::findTutor(string id) {
     return nullptr;
 }
 
+std::pair<Student*, Tutor*> MainWindow::classProfilesForDisplay(TutoringClass& lesson) {
+    auto* student = findStudent(lesson.getStudentID());
+    auto* tutor = findTutor(lesson.getTutorID());
+    if (lockedClasses.count(lesson.getClassID())) {
+        auto s = archivedStudents.find(lesson.getStudentID());
+        auto t = archivedTutors.find(lesson.getTutorID());
+        if (!student && s != archivedStudents.end()) student = &s->second;
+        if (!tutor && t != archivedTutors.end()) tutor = &t->second;
+    }
+    return {student, tutor};
+}
+
 TutoringClass* MainWindow::findClass(string id) {
     auto locked = lockedClasses.find(id);
     if (locked != lockedClasses.end()) return &locked->second;
@@ -1194,6 +1218,7 @@ QWidget* MainWindow::createSidebar() {
         auto* b = menuButton(item.text, item.icon);
         b->setCheckable(true);
         b->setChecked(i == 0);
+        b->setObjectName(QString("navPage%1").arg(i));
         navGroup->addButton(b, i);
         connect(b, &QPushButton::clicked, this, [this, i] { switchPage(i); });
     }
@@ -1321,6 +1346,7 @@ QWidget* MainWindow::createDashboardPage() {
     rcLayout->addLayout(rHead);
 
     dashboardRecentTable = new QTableWidget(0, 7, recentCard);
+    dashboardRecentTable->setObjectName("recentClasses");
     dashboardRecentTable->setHorizontalHeaderLabels({
         QString::fromUtf8("MÃ LỚP"),
         QString::fromUtf8("HỌC SINH"),
@@ -1362,6 +1388,9 @@ QWidget* MainWindow::createDashboardPage() {
     };
     matchedBar = addGroup("Trạng thái học sinh", STUDENT_MATCHED, STUDENT_NEEDS_TUTOR, BLUE,
                           dashMatchedStudentsLabel, dashUnmatchedStudentsLabel);
+    dashNoScheduleLabel = label("", 12, false, "#7E22CE");
+    dashNoScheduleLabel->setObjectName("dashboardNoSchedule");
+    summary->addWidget(dashNoScheduleLabel);
     dashLockedStudentsLabel = label("", 12, false, RED);
     summary->addWidget(dashLockedStudentsLabel);
     summary->addSpacing(4);
@@ -1483,7 +1512,8 @@ QWidget* MainWindow::createStudentPage() {
     auto* tl = new QVBoxLayout(tableCard);
     tl->setContentsMargins(13, 12, 13, 10);
 
-    studentTable = new AdaptiveTable(9, tableCard, {{5, 1008}, {6, 907}});
+    studentTable = new AdaptiveTable(9, tableCard, {{5, 1020}, {6, 910}, {4, 790}});
+    studentTable->setObjectName("studentTable");
     studentTable->setHorizontalHeaderLabels({
         QString::fromUtf8("Mã HS"),
         QString::fromUtf8("Học sinh"),
@@ -1530,11 +1560,9 @@ void MainWindow::populateStudentTable() {
         if (!addressFilter.isEmpty() && !matchesSearch(toQ(s->getAddress()), addressFilter)) continue;
         if (!areaFilter.empty() && s->getArea() != areaFilter) continue;
         const auto remaining = assignmentService.unmatchedSubjects(*s);
-        const bool noSchedule = !s->getIsLocked() && !s->getIsMatched() &&
-            !remaining.empty() && assignmentService.studentFreeSlots(*s).empty();
-        const int state = s->getIsLocked() ? 3 : s->getIsMatched() ? 1 : noSchedule ? 4 : 2;
-        if (statusFilter > 0 && state != statusFilter) continue;
-        const QString subjects = (state == 2 || state == 4)
+        const auto state = studentStates.value(s);
+        if (statusFilter > 0 && static_cast<int>(state) != statusFilter) continue;
+        const QString subjects = (state == StudentState::NeedsTutor || state == StudentState::NoSchedule)
             ? joinStrings(remaining) : joinStrings(s->getNeedSubjects());
         if (!subjectFilter.isEmpty() && !matchesSearch(subjects, subjectFilter)) continue;
         filtered.push_back(s);
@@ -1553,23 +1581,22 @@ void MainWindow::populateStudentTable() {
         grade->setAlignment(Qt::AlignCenter);
         studentTable->setCellWidget(row, 2, grade);
         const auto remaining = assignmentService.unmatchedSubjects(*s);
-        const bool needsTutor = !s->getIsLocked() && !s->getIsMatched();
-        const bool noSchedule = needsTutor && !remaining.empty() &&
-            assignmentService.studentFreeSlots(*s).empty();
+        const auto state = studentStates.value(s);
+        const bool noSchedule = state == StudentState::NoSchedule;
+        const bool needsTutor = state == StudentState::NeedsTutor || noSchedule;
         const QString subjects = joinStrings(needsTutor ? remaining : s->getNeedSubjects());
         studentTable->setCellWidget(row, 3, profileText(subjects, BLUE, true));
         studentTable->setCellWidget(row, 4,
-            profileText(freeScheduleSummary(assignmentService.studentFreeSlots(*s)), GREEN, true));
+            profileText(freeScheduleSummary(assignmentService.studentFreeSlots(*s)).replace(" · ", "\n"), GREEN, true));
         studentTable->setCellWidget(row, 5, label(s->getArea().empty() ? QString("—") : toQ(s->getArea()), 12));
 
         // Budget
         studentTable->setCellWidget(row, 6, profileText(hourlyLabel(s->getBudgetPerHour(), true), BLUE, true));
 
         // Status
-        bool covered = s->getIsMatched();
-        const bool locked = s->getIsLocked();
-        const QString statusText = locked ? STUDENT_LOCKED : covered ? STUDENT_MATCHED :
-            noSchedule ? STUDENT_NO_SCHEDULE : STUDENT_NEEDS_TUTOR;
+        const bool covered = state == StudentState::Matched;
+        const bool locked = state == StudentState::Locked;
+        const QString statusText = STUDENT_FILTERS.at(static_cast<int>(state));
         const QString statusBg = locked ? RED_BG : covered ? GREEN_BG :
             noSchedule ? "#F3E8FF" : PEACH_BG;
         const QString statusFg = locked ? RED : covered ? GREEN :
@@ -1599,13 +1626,13 @@ void MainWindow::populateStudentTable() {
         btnEdit->setStyleSheet("QPushButton { background:#F3F6FF; border:none; border-radius:16px; color:#2458E6; font-size:12px; } QPushButton:hover { background:#E6EEFF; }");
 
         actL->addWidget(btnView);
-        if (!remaining.empty() && !noSchedule) {
+        if (needsTutor && !remaining.empty()) {
             auto* search = new QPushButton(actW);
             search->setObjectName("studentFindTutor");
             search->setFixedSize(32, 32);
             search->setStyleSheet("QPushButton { background:#DDF8F1; border:none; border-radius:16px; } QPushButton:hover { background:#B7F0E1; }");
             setLucide(search, "search", QColor("#008674"), 18);
-            UiFeedback::describeAction(search, "Tìm gia sư cho học sinh");
+            UiFeedback::describeAction(search, noSchedule ? "Kiểm tra khả năng bổ sung môn" : "Tìm gia sư cho học sinh");
             connect(search, &QPushButton::clicked, this, [this, s] { openMatchingFor(s); });
             actL->addWidget(search);
         }
@@ -1619,22 +1646,19 @@ void MainWindow::populateStudentTable() {
             const QString title = locking ? "Xác nhận khóa học sinh" : "Xác nhận mở khóa học sinh";
             QString message = locking
                 ? QString("Khóa ghép lớp mới cho học sinh %1 (%2)?\n"
-                          "Học sinh sẽ không xuất hiện trong mục Tìm gia sư, không thể tạo lớp hoặc bổ sung môn, "
-                          "và không được tính vào tỷ lệ ghép đủ môn.")
+                          "Tạm dừng tìm gia sư và thêm môn. Học sinh được loại khỏi tỷ lệ ghép.")
                       .arg(toQ(s->getFullName()), toQ(s->getPersonID()))
                 : QString("Mở khóa ghép lớp cho học sinh %1 (%2)?\n"
-                          "Học sinh có thể tiếp tục tìm gia sư và ghép các môn còn thiếu.")
+                          "Có thể tìm gia sư cho các môn còn thiếu.")
                       .arg(toQ(s->getFullName()), toQ(s->getPersonID()));
             if (locking && openCount > 0) {
-                message += QString("\nLưu ý: %1 lớp đang mở và các hợp đồng liên quan vẫn giữ nguyên hiệu lực.")
+                message += QString("\n%1 lớp hiện tại và hợp đồng vẫn có hiệu lực.")
                                .arg(openCount);
             }
             if (QMessageBox::question(this, title, message, QMessageBox::Yes | QMessageBox::No,
                                       QMessageBox::No) != QMessageBox::Yes) return;
-            Student proposed = *s;
-            proposed.setIsLocked(locking);
             string error;
-            if (!ClassService(students, tutors, classes).updateStudent(*s, proposed, error)) {
+            if (!ClassService(students, tutors, classes).setStudentLocked(*s, locking, error)) {
                 QMessageBox::warning(this, "Không thể đổi trạng thái học sinh", toQ(error));
                 return;
             }
@@ -1738,7 +1762,8 @@ QWidget* MainWindow::createTutorPage() {
     auto* tl = new QVBoxLayout(tableCard);
     tl->setContentsMargins(13, 12, 13, 10);
 
-    tutorTable = new AdaptiveTable(11, tableCard, {{4, 1260}, {7, 1180}, {5, 1080}});
+    tutorTable = new AdaptiveTable(11, tableCard, {{4, 1280}, {7, 1180}, {5, 1080}, {9, 1010}, {6, 815}});
+    tutorTable->setObjectName("tutorTable");
     tutorTable->setHorizontalHeaderLabels({
         QString::fromUtf8("MÃ GS"),
         QString::fromUtf8("GIA SƯ"),
@@ -1813,7 +1838,7 @@ void MainWindow::populateTutorTable() {
         tutorTable->setCellWidget(row, 4, label(QString::number(t->getYearsOfExperience()) + QString::fromUtf8(" năm"), 12, false, TEXT_MUTED));
         tutorTable->setCellWidget(row, 5, profileText(hourlyLabel(t->getRatePerHour()), BLUE, true));
         tutorTable->setCellWidget(row, 6,
-            profileText(freeScheduleSummary(assignmentService.tutorFreeSlots(*t)), TEXT_MAIN));
+            profileText(freeScheduleSummary(assignmentService.tutorFreeSlots(*t)).replace(" · ", "\n"), TEXT_MAIN));
         tutorTable->setCellWidget(row, 7, profileText(areaNames(t->getTeachingAreas()).join(", "), TEXT_SUBTLE));
 
         auto state = tutorState(*t, tutorRestrictions);
@@ -1864,21 +1889,19 @@ void MainWindow::populateTutorTable() {
             const QString title = locking ? "Xác nhận khóa gia sư" : "Xác nhận mở khóa gia sư";
             QString message = locking
                 ? QString("Khóa nhận lớp mới cho gia sư %1 (%2)?\n"
-                          "Gia sư sẽ không xuất hiện trong mục Tìm gia sư và không thể nhận lớp mới hoặc bổ sung môn.")
+                          "Gia sư tạm ngừng nhận lớp và môn mới.")
                       .arg(toQ(t->getFullName()), toQ(t->getPersonID()))
                 : QString("Mở khóa nhận lớp mới cho gia sư %1 (%2)?\n"
-                          "Gia sư có thể tiếp tục nhận lớp nếu hồ sơ, lịch rảnh và sĩ số đủ điều kiện.")
+                          "Gia sư có thể nhận lớp khi đủ điều kiện.")
                       .arg(toQ(t->getFullName()), toQ(t->getPersonID()));
             if (locking && openCount > 0) {
-                message += QString("\nLưu ý: %1 lớp đang dạy và các hợp đồng liên quan vẫn giữ nguyên hiệu lực.")
+                message += QString("\n%1 lớp đang dạy và hợp đồng vẫn có hiệu lực.")
                                .arg(openCount);
             }
             if (QMessageBox::question(this, title, message, QMessageBox::Yes | QMessageBox::No,
                                       QMessageBox::No) != QMessageBox::Yes) return;
-            Tutor proposed = *t;
-            proposed.setIsAvailable(!locking);
             string error;
-            if (!ClassService(students, tutors, classes).updateTutor(*t, proposed, error)) {
+            if (!ClassService(students, tutors, classes).setTutorLocked(*t, locking, error)) {
                 QMessageBox::warning(this, locking ? "Không thể khóa gia sư" : "Không thể mở khóa gia sư",
                                      toQ(error));
                 return;
@@ -1895,7 +1918,7 @@ void MainWindow::populateTutorTable() {
         connect(btnView, &QPushButton::clicked, this, [this, t]() { onViewTutor(t); });
         connect(btnEdit, &QPushButton::clicked, this, [this, t]() { onEditTutor(t); });
     }
-    tutorTable->setColumnHidden(9, !hasBlocked);
+    static_cast<AdaptiveTable*>(tutorTable)->setColumnAvailable(9, hasBlocked);
     fitColumns(tutorTable);
     fitProfileColumns(tutorTable, true);
 }
@@ -1930,6 +1953,7 @@ QWidget* MainWindow::createMatchingPage() {
     findTutorButton = blueButton("Tìm gia sư phù hợp", content);
     findTutorButton->setEnabled(false);
     setLucide(findTutorButton, "search", Qt::white, 17);
+    findTutorButton->setObjectName("findTutorButton");
     connect(findTutorButton, &QPushButton::clicked, this, &MainWindow::runSmartMatching);
     heading->addWidget(findTutorButton);
     layout->addLayout(heading);
@@ -1950,6 +1974,7 @@ QWidget* MainWindow::createMatchingPage() {
     studentTitle->addWidget(matchReqGrade);
     student->addLayout(studentTitle);
     matchStudentCombo = new QComboBox(request);
+    matchStudentCombo->setObjectName("matchStudentCombo");
     matchStudentCombo->setAccessibleName("Học sinh cần ghép");
     matchStudentCombo->setMinimumContentsLength(18);
     matchStudentCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
@@ -2020,6 +2045,14 @@ QWidget* MainWindow::createMatchingPage() {
     matchCandidatesSummary = label("", 13, false, TEXT_SUBTLE);
     matchCandidatesSummary->setWordWrap(true);
     resultTitle->addWidget(matchCandidatesSummary, 1);
+    matchNextAction = button("Sửa hồ sơ", false, results);
+    matchNextAction->setObjectName("matchNextAction");
+    matchNextAction->hide();
+    resultTitle->addWidget(matchNextAction);
+    connect(matchNextAction, &QPushButton::clicked, this, [this] {
+        if (!suggestedClassId.empty()) onEditClass(findClass(suggestedClassId));
+        else onEditStudent(findStudent(matchStudentCombo->currentData().toString().toStdString()));
+    });
     resultLayout->addLayout(resultTitle, 0);
 
     // Trước khi tìm, giải thích ngay các tiêu chí sẽ xuất hiện ở bảng điểm.
@@ -2283,6 +2316,8 @@ Vector<string> MainWindow::selectedMatchSubjects() {
 }
 
 void MainWindow::clearMatchingCandidates() {
+    suggestedClassId.clear();
+    matchNextAction->hide();
     currentMatchedStudent = nullptr;
     currentMatchedTutor = nullptr;
     currentMatchedSubjects.clear();
@@ -2378,21 +2413,14 @@ void MainWindow::runSmartMatching() {
     auto subjects = selectedMatchSubjects();
     if (!student || subjects.empty()) return;
     if (!SubjectUtils::allFitGrade(subjects, student->getGrade())) {
+        matchNextAction->setText("Sửa hồ sơ");
+        matchNextAction->show();
         matchCandidatesSummary->setText("Hãy cập nhật môn đăng ký phù hợp với khối hiện tại của học sinh.");
         return;
     }
 
     ClassService service(students, tutors, classes);
     service.synchronize();
-    if (student->getAvailableSchedule().empty()) {
-        matchCandidatesSummary->setText("Học sinh chưa có lịch. Hãy chọn ngày và giờ rảnh trong hồ sơ Học sinh rồi tìm lại.");
-        return;
-    }
-    if (service.studentFreeSlots(*student).empty()) {
-        matchCandidatesSummary->setText(
-            "Học sinh đã hết khung giờ rảnh nhưng vẫn còn môn chưa ghép. Hãy cập nhật lịch học.");
-        return;
-    }
     matchCandidateResults = MatchingService::analyzeForSubjects(
         *student, tutors, subjects, &service).eligibleCandidates;
     if (matchCandidateResults.empty()) {
@@ -2407,10 +2435,18 @@ void MainWindow::runSmartMatching() {
                                     ", " + joinStrings(subjects).toStdString());
                 string reason;
                 if (!service.validateExisting(expanded, reason)) continue;
-                matchCandidatesSummary->setText("Gia sư đang dạy có thể dạy thêm môn đã chọn. Mở Lớp học và sửa lớp "
-                                                + toQ(lesson->getClassID()) + " để bổ sung môn.");
+                suggestedClassId = lesson->getClassID();
+                matchNextAction->setText("Sửa lớp " + toQ(suggestedClassId));
+                matchNextAction->show();
+                matchCandidatesSummary->setText("Gia sư đang dạy có thể nhận thêm môn. Mở lớp và chọn môn cần bổ sung.");
                 return;
             }
+        }
+        if (service.studentFreeSlots(*student).empty()) {
+            matchCandidatesSummary->setText("Học sinh hết giờ rảnh. Hãy bổ sung khung giờ ít nhất 60 phút trong hồ sơ.");
+            matchNextAction->setText("Sửa hồ sơ");
+            matchNextAction->show();
+            return;
         }
         matchCandidatesSummary->setText(subjects.size() > 1
             ? "Chưa có gia sư phù hợp với tất cả môn đã chọn. Hãy thử tìm từng môn."
@@ -2560,6 +2596,9 @@ QWidget* MainWindow::createClassPage() {
     classIdCombo = new QComboBox;
     classStudentEdit = searchField(QString::fromUtf8("Tên hoặc mã"));
     classTutorEdit = searchField(QString::fromUtf8("Tên hoặc mã"));
+    classStudentEdit->setObjectName("classStudentFilter");
+    classTutorEdit->setObjectName("classTutorFilter");
+    classIdCombo->setObjectName("classIdFilter");
     classSubjectEdit = searchField(QString::fromUtf8("Môn học"));
     classScheduleEdit = searchField(QString::fromUtf8("Lịch học"));
     l->addWidget(createSearchPanel({
@@ -2590,6 +2629,7 @@ QWidget* MainWindow::createClassPage() {
     tl->setContentsMargins(13, 12, 13, 10);
 
     classTable = new AdaptiveTable(9, tableCard, {{6, 960}});
+    classTable->setObjectName("classTable");
     classTable->setHorizontalHeaderLabels({
         QString::fromUtf8("MÃ LỚP"),
         QString::fromUtf8("HỌC SINH"),
@@ -2634,8 +2674,7 @@ void MainWindow::populateClassTable() {
         const bool locked = lockedClasses.count(c->getClassID()) != 0;
         if (statusFilter == CLASS_OPEN && locked) continue;
         if (statusFilter == CLASS_LOCKED && !locked) continue;
-        Student* student = findStudent(c->getStudentID());
-        Tutor* tutor = findTutor(c->getTutorID());
+        auto [student, tutor] = classProfilesForDisplay(*c);
         QString studentInfo = toQ(c->getStudentID()) + " " + (student ? toQ(student->getFullName()) : QString());
         QString tutorInfo = toQ(c->getTutorID()) + " " + (tutor ? toQ(tutor->getFullName()) : QString());
         if (!studentFilter.isEmpty() && !matchesSearch(studentInfo, studentFilter)) continue;
@@ -2654,8 +2693,7 @@ void MainWindow::populateClassTable() {
 }
 
 void MainWindow::setClassRow(QTableWidget* table, int row, TutoringClass& item) {
-    auto* student = findStudent(item.getStudentID());
-    auto* tutor = findTutor(item.getTutorID());
+    auto [student, tutor] = classProfilesForDisplay(item);
     auto textCell = [table, row](int column, QString text, bool bold, QString color) {
         auto* value = label(text, 12, bold, color);
         value->setTextFormat(Qt::PlainText);
@@ -2664,7 +2702,9 @@ void MainWindow::setClassRow(QTableWidget* table, int row, TutoringClass& item) 
         value->setContentsMargins(3, 0, 4, 0);
         table->setCellWidget(row, column, value);
     };
+    const auto issue = classIssues.find(item.getClassID());
     textCell(0, toQ(item.getClassID()), true, BLUE);
+    if (issue != classIssues.end()) table->cellWidget(row, 0)->setAccessibleDescription(toQ(issue->second));
     textCell(1, toQ(student ? student->getFullName() : item.getStudentID()), true, TEXT_MAIN);
     textCell(2, toQ(tutor ? tutor->getFullName() : item.getTutorID()), false, TEXT_SUBTLE);
     const bool locked = lockedClasses.count(item.getClassID()) != 0;
@@ -2677,7 +2717,12 @@ void MainWindow::setClassRow(QTableWidget* table, int row, TutoringClass& item) 
     }
     textCell(4, classSubjects(item), false, TEXT_MAIN);
     if (table == classTable) {
-        textCell(5, scheduleSummary(item.getSchedule()), false, TEXT_MUTED);
+        // Cho phép xuống dòng giữa hai mốc giờ nếu cột lịch hẹp.
+        const QString hours = scheduleSummary(item.getSchedule());
+        textCell(5, QString(hours).replace("-", "-\u200B"), false, TEXT_MUTED);
+        auto* timeCell = table->cellWidget(row, 5);
+        timeCell->setContentsMargins(0, 0, 0, 0);
+        timeCell->setAccessibleName(hours);
         textCell(6, hourlyLabel(item.getRatePerHour()), true, BLUE);
     }
     int actions = table->columnCount() - 1;
@@ -2717,6 +2762,10 @@ QWidget* MainWindow::classRowActions(TutoringClass& item, bool locked) {
         contractPage->openForClass(id);
     });
     auto* lock = profileLockButton(actions, locked, "toggleClassLock", " lớp " + toQ(id));
+    if (locked && (!findStudent(item.getStudentID()) || !findTutor(item.getTutorID()))) {
+        lock->setEnabled(false);
+        lock->setAccessibleDescription("Khôi phục hồ sơ học sinh và gia sư trước khi mở khóa lớp.");
+    }
     row->addWidget(lock);
     connect(lock, &QPushButton::clicked, this, [this, id] { toggleClassLock(id); });
     row->addStretch();
@@ -2772,7 +2821,9 @@ void MainWindow::refreshDashboardMetrics() {
     if (dashActiveClassesLabel) dashActiveClassesLabel->setText(QString::number(classes.size()));
     if (dashMatchRateLabel) dashMatchRateLabel->setText(QString("%1%").arg(rate));
     if (dashMatchedStudentsLabel) dashMatchedStudentsLabel->setText(QString::number(matched));
-    if (dashUnmatchedStudentsLabel) dashUnmatchedStudentsLabel->setText(QString::number(participating - matched));
+    if (dashUnmatchedStudentsLabel) dashUnmatchedStudentsLabel->setText(QString::number(participating - matched - studentsWithoutSchedule));
+    dashNoScheduleLabel->setVisible(studentsWithoutSchedule > 0);
+    dashNoScheduleLabel->setText(STUDENT_NO_SCHEDULE + "  " + QString::number(studentsWithoutSchedule));
     if (dashAvailTutorsLabel) dashAvailTutorsLabel->setText(QString::number(avail));
     dashLockedTutorsLabel->setText(QString::number(lockedTutors));
     dashLockedStudentsLabel->setVisible(lockedStudents > 0);
@@ -2860,19 +2911,40 @@ void MainWindow::refreshOverviewWidgets() {
 
 void MainWindow::refreshAll() {
     lockedClasses.clear();
+    archivedStudents.clear();
+    archivedTutors.clear();
+    std::set<string> missingStudents, missingTutors;
     for (auto& lesson : FileManager::lockedClasses()) {
         lockedClasses.emplace(lesson.getClassID(), lesson);
+        if (!findStudent(lesson.getStudentID())) missingStudents.insert(lesson.getStudentID());
+        if (!findTutor(lesson.getTutorID())) missingTutors.insert(lesson.getTutorID());
+    }
+    if (!missingStudents.empty()) {
+        for (auto& student : FileManager::deletedStudents())
+            if (missingStudents.count(student.getPersonID()))
+                archivedStudents.emplace(student.getPersonID(), student);
+    }
+    if (!missingTutors.empty()) {
+        for (auto& tutor : FileManager::deletedTutors())
+            if (missingTutors.count(tutor.getPersonID()))
+                archivedTutors.emplace(tutor.getPersonID(), tutor);
     }
     ClassService service(students, tutors, classes);
     service.synchronize();
     fullyMatchedStudents = 0;
     lockedStudents = 0;
     studentsWithoutSchedule = 0;
+    classIssues = service.classWarnings();
+    studentStates.clear();
     for (auto* student : students) {
-        if (student->getIsLocked()) ++lockedStudents;
-        else if (student->getIsMatched()) ++fullyMatchedStudents;
-        else if (!service.unmatchedSubjects(*student).empty() &&
-                 service.studentFreeSlots(*student).empty()) ++studentsWithoutSchedule;
+        const auto state = service.studentState(*student);
+        studentStates.insert(student, state);
+        switch (state) {
+        case StudentState::Locked: ++lockedStudents; break;
+        case StudentState::Matched: ++fullyMatchedStudents; break;
+        case StudentState::NoSchedule: ++studentsWithoutSchedule; break;
+        case StudentState::NeedsTutor: break;
+        }
     }
     tutorRestrictions.clear();
     lockedTutors = 0;
@@ -2908,6 +2980,8 @@ void MainWindow::refreshAll() {
     suggest(tutorNameEdit, tutorNames);
     suggest(studentSubjectEdit, studentSubjects);
     suggest(tutorSubjectEdit, tutorSubjects);
+    for (auto& entry : archivedStudents) studentNames << toQ(entry.second.getFullName());
+    for (auto& entry : archivedTutors) tutorNames << toQ(entry.second.getFullName());
     suggest(classStudentEdit, studentNames);
     suggest(classTutorEdit, tutorNames);
     suggest(classSubjectEdit, lessonSubjects);
@@ -2920,7 +2994,9 @@ void MainWindow::refreshAll() {
         for (auto* student : students) {
             if (student->getIsLocked() || student->getIsMatched() || student->getNeedSubjects().empty()) continue;
             auto id = toQ(student->getPersonID());
-            matchStudentCombo->addItem(id + " - " + toQ(student->getFullName()), id);
+            auto title = id + " - " + toQ(student->getFullName());
+            if (studentStates.value(student) == StudentState::NoSchedule) title += " · " + STUDENT_NO_SCHEDULE;
+            matchStudentCombo->addItem(title, id);
         }
         matchStudentCombo->setEnabled(matchStudentCombo->count() > 0);
         matchStudentCombo->setPlaceholderText("Chưa có học sinh cần ghép");
@@ -2957,7 +3033,7 @@ void MainWindow::onEditStudent(Student* s) {
 
 void MainWindow::onViewStudent(Student* s) {
     if (!s) return;
-    const QString status = s->getIsLocked() ? STUDENT_LOCKED : s->getIsMatched() ? STUDENT_MATCHED : STUDENT_NEEDS_TUTOR;
+    const QString status = STUDENT_FILTERS.at(static_cast<int>(studentStates.value(s)));
     const auto state = s->getIsLocked() ? ProfileDetails::Locked
                      : s->getIsMatched() ? ProfileDetails::Ready : ProfileDetails::Waiting;
     ProfileDetails dialog(this, *s, false, status, state);
@@ -3037,14 +3113,15 @@ void MainWindow::onViewTutor(Tutor* t) {
 // -------------------------------------------------------------
 void MainWindow::onEditClass(TutoringClass* c) {
     if (!c) return;
-    auto* student = findStudent(c->getStudentID());
-    auto* tutor = findTutor(c->getTutorID());
+    auto [student, tutor] = classProfilesForDisplay(*c);
     if (!student || !tutor) {
         QMessageBox::warning(this, "Lớp học", "Không tìm thấy hồ sơ học sinh hoặc gia sư của lớp.");
         return;
     }
     ClassService service(students, tutors, classes);
-    auto free = service.availableSlots(*student, *tutor, c->getClassID());
+    Vector<string> free;
+    if (!lockedClasses.count(c->getClassID()))
+        free = service.availableSlots(*student, *tutor, c->getClassID());
     TutoringClass proposed = *c;
     if (editClassDetails(proposed, free, false)) {
         refreshAll();
@@ -3111,8 +3188,7 @@ static void fitClassDialog(QDialog& dialog, QLayout* body, QHBoxLayout* actions)
 
 bool MainWindow::editClassDetails(TutoringClass& candidate, Vector<string> freeSlots,
                                   bool creating) {
-    auto* student = findStudent(candidate.getStudentID());
-    auto* tutor = findTutor(candidate.getTutorID());
+    auto [student, tutor] = classProfilesForDisplay(candidate);
     if (!student || !tutor) return false;
     const bool locked = lockedClasses.count(candidate.getClassID()) != 0;
     ClassService service(students, tutors, classes);
@@ -3180,8 +3256,20 @@ bool MainWindow::editClassDetails(TutoringClass& candidate, Vector<string> freeS
     form->addRow("Trạng thái", status);
 
     if (!locked) {
+        const auto issue = classIssues.find(candidate.getClassID());
+        if (issue != classIssues.end()) {
+            auto* warning = label(toQ(issue->second), 13, false, PEACH_TEXT);
+            warning->setObjectName("classWarning");
+            warning->setWordWrap(true);
+            form->addRow("Lưu ý", warning);
+        }
+        if (!canSetStart && initial > QDate::currentDate()) {
+            auto* fixed = label("Lịch mới cần giữ buổi học vào ngày bắt đầu đã chốt.", 12, false, TEXT_SUBTLE);
+            fixed->setWordWrap(true);
+            form->addRow(fixed);
+        }
         auto* hint = label(freeSlots.empty()
-            ? QString("Chưa có khoảng trống chung đủ 60 phút để đổi lịch.")
+            ? QString("Cần ít nhất 60 phút rảnh chung để đổi lịch.")
             : "Giờ rảnh chung · " + ScheduleEditor::summary(joinStrings(freeSlots)), 12, false, GREEN);
         hint->setWordWrap(true);
         form->addRow(hint);
@@ -3205,17 +3293,20 @@ bool MainWindow::editClassDetails(TutoringClass& candidate, Vector<string> freeS
             return initial;
         return ScheduleEditor::firstLesson(schedule->text(), date->date());
     };
-    if (canSetStart) {
-        auto* hint = label("", 12, true, TEXT_SUBTLE);
-        form->addRow(hint);
-        auto showFirstLesson = [=] {
-            auto first = firstDate();
-            hint->setText(first.isValid()
-                ? "Buổi đầu tiên · " + QLocale(QLocale::Vietnamese).toString(first, "dddd, dd/MM/yyyy")
-                : QString("Chọn lịch học để xác định buổi đầu tiên."));
-        };
+    QDate shownFirst = initial;
+    auto* firstHint = canSetStart ? label("", 12, true, TEXT_SUBTLE) : nullptr;
+    auto showFirstLesson = [=, &shownFirst] {
+        shownFirst = firstDate();
+        firstHint->setText(shownFirst.isValid()
+            ? "Buổi đầu tiên · " + QLocale(QLocale::Vietnamese).toString(shownFirst, "dddd, dd/MM/yyyy")
+            : QString("Chọn lịch học để xác định buổi đầu tiên."));
+    };
+    if (firstHint) {
+        firstHint->setObjectName("firstLessonHint");
+        firstHint->setWordWrap(true);
+        form->addRow(firstHint);
         connect(date, &QDateEdit::dateChanged, &dialog, showFirstLesson);
-        connect(schedule->preview(), &QLineEdit::textChanged, &dialog, showFirstLesson);
+        connect(schedule->preview(), &QPlainTextEdit::textChanged, &dialog, showFirstLesson);
         showFirstLesson();
     }
 
@@ -3231,14 +3322,28 @@ bool MainWindow::editClassDetails(TutoringClass& candidate, Vector<string> freeS
         actions->addWidget(save);
         bool allowEmpty = candidate.getSchedule().empty();
         auto updateSave = [=] {
-            save->setEnabled(!schedule->text().isEmpty() || (!creating && allowEmpty));
+            const bool fixedStart = !canSetStart && initial > QDate::currentDate();
+            const bool compatible = !fixedStart || schedule->text() == originalSchedule ||
+                ScheduleUtils::includesDate(schedule->text().toStdString(), initial.toString("dd/MM/yyyy").toStdString());
+            const bool changed = creating || schedule->text() != originalSchedule || firstDate() != initial ||
+                any_of(extras.begin(), extras.end(), [](QCheckBox* box) { return box->isChecked(); });
+            save->setEnabled(changed && compatible && (!schedule->text().isEmpty() || (!creating && allowEmpty)));
         };
-        connect(schedule->preview(), &QLineEdit::textChanged, &dialog, updateSave);
+        for (auto* box : extras) connect(box, &QCheckBox::toggled, &dialog, updateSave);
+        connect(date, &QDateEdit::dateChanged, &dialog, updateSave);
+        connect(schedule->preview(), &QPlainTextEdit::textChanged, &dialog, updateSave);
         updateSave();
         connect(save, &QPushButton::clicked, &dialog, [&, save, schedule, date] {
             auto first = firstDate();
             if (!first.isValid() || first > date->maximumDate()) {
                 QMessageBox::warning(&dialog, "Ngày bắt đầu", "Hãy chọn ngày và lịch học có buổi đầu tiên hợp lệ.");
+                return;
+            }
+            // Giờ học có thể vừa trôi qua trong lúc quản trị viên đọc thông tin lớp.
+            if (firstHint && first != shownFirst) {
+                showFirstLesson();
+                firstHint->setText(firstHint->text() + "\nNgày học đã thay đổi. Kiểm tra lại rồi bấm " +
+                                   save->text() + " để xác nhận.");
                 return;
             }
             candidate.setSchedule(schedule->text().toStdString());
@@ -3274,25 +3379,29 @@ void MainWindow::toggleClassLock(string id) {
     const QString classId = toQ(id);
     const QString contractId = toQ(ContractService::classContractId(id));
     ContractService ledger(students, tutors, classes);
+    string ledgerError;
+    const bool loaded = ledger.reload(ledgerError);
+    if (loaded) ledgerError = ledger.writeBlockReason();
+    if (!loaded || !ledgerError.empty()) {
+        QMessageBox::warning(this, "Cần kiểm tra sổ hợp đồng",
+                             ledgerError.empty() ? QString("Không đọc được sổ hợp đồng.") : toQ(ledgerError));
+        return;
+    }
     const auto* contract = ledger.forClass(id);
     const int64_t paid = contract ? ledger.totalPaid(contract->id) : 0;
     const int64_t due = (contract && contract->commission > paid) ? (contract->commission - paid) : 0;
     const QString dueText = QLocale(QLocale::Vietnamese).toString(qlonglong(due)) + " đ";
 
-    QString message;
+    QString message = (unlocking ? QString("Mở khóa lớp %1 và khôi phục hợp đồng %2?")
+                                 : QString("Khóa lớp %1 và hủy hiệu lực hợp đồng %2?"))
+                          .arg(classId, contractId);
+    if (student && tutor) {
+        message += QString("\n%1 · %2 · Gia sư %3")
+                       .arg(toQ(student->getFullName()), classSubjects(*lesson), toQ(tutor->getFullName()));
+    }
     if (unlocking) {
-        message = QString("Mở khóa lớp %1 và khôi phục hiệu lực hợp đồng %2?").arg(classId, contractId);
-        if (student && tutor) {
-            message += QString("\n• Học sinh: %1 (%2)\n• Gia sư: %3 (%4)")
-                           .arg(toQ(student->getFullName()), toQ(student->getPersonID()),
-                                toQ(tutor->getFullName()), toQ(tutor->getPersonID()));
-        }
-        if (student && student->getIsLocked()) {
-            message += "\n• Lưu ý: Học sinh hiện đang bị khóa ghép mới; lớp cũ vẫn sẽ được mở lại mà không đổi trạng thái khóa của học sinh.";
-        }
-        if (tutor && !tutor->getIsAvailable()) {
-            message += "\n• Lưu ý: Gia sư hiện đang bị khóa nhận lớp mới; lớp cũ vẫn sẽ được mở lại mà không đổi trạng thái khóa của gia sư.";
-        }
+        if ((student && student->getIsLocked()) || (tutor && !tutor->getIsAvailable()))
+            message += "\nHồ sơ đang khóa vẫn giữ nguyên trạng thái.";
         if (student && tutor && classGrade(*lesson) != toQ(student->getGrade())) {
             const auto newGrade = student->getGrade();
             const auto subjects = SubjectUtils::parseClassSubjects(lesson->getSubject());
@@ -3300,28 +3409,17 @@ void MainWindow::toggleClassLock(string id) {
                                     SubjectUtils::containsAll(tutor->getSubjects(), subjects) &&
                                     SubjectUtils::allFitGrade(subjects, newGrade);
             message += canUpgrade
-                ? QString("\n• Học sinh đã chuyển sang khối %1; lớp sẽ cập nhật lên khối %1.").arg(toQ(newGrade))
-                : QString("\n• Học sinh đã chuyển sang khối %1 nhưng gia sư/môn chưa khớp; nếu hợp lệ, lớp sẽ giữ khối cũ (%2).")
-                      .arg(toQ(newGrade), classGrade(*lesson));
+                ? QString("\nLớp sẽ chuyển lên khối %1.").arg(toQ(newGrade))
+                : QString("\nNếu mở lại được, lớp sẽ giữ khối %1.").arg(classGrade(*lesson));
         }
-        if (due > 0) {
-            message += QString("\n• Hợp đồng còn phải thu %1 sẽ được cộng lại vào tổng Còn phải thu.").arg(dueText);
-        }
+        if (due > 0) message += "\nCòn phải thu khi mở lại · " + dueText;
     } else {
-        message = QString("Khóa lớp %1 và hủy hiệu lực hợp đồng %2?\n"
-                          "• Môn học và khung giờ của lớp sẽ được giải phóng; sĩ số gia sư sẽ được tính lại.")
-                      .arg(classId, contractId);
-        if (student && !student->getIsLocked()) {
-            message += QString("\n• Học sinh %1 có thể chuyển về trạng thái %2.")
-                           .arg(toQ(student->getFullName()), STUDENT_NEEDS_TUTOR);
-        }
-        if (due > 0) {
-            message += QString("\n• Hợp đồng còn phải thu %1. Khi khóa, khoản này tạm ẩn khỏi tổng Còn phải thu và sẽ được tính lại khi mở khóa lớp.")
-                           .arg(dueText);
-        }
-        if (paid > 0) {
-            message += "\n• Các phiếu thu đã ghi nhận vẫn được giữ nguyên trong lịch sử doanh thu.";
-        }
+        message += "\nGiờ học sẽ được giải phóng.";
+        if (paid > 0) message += " Các phiếu đã thu được giữ nguyên.";
+        if (due > 0) message += QString("\nTạm ngừng thu %1 cho đến khi mở lại lớp.").arg(dueText);
+        const auto issue = classIssues.find(id);
+        if (issue != classIssues.end())
+            message += "\n\n" + toQ(issue->second) + "\nCó thể cần điều chỉnh hồ sơ hoặc lịch để mở lại lớp.";
     }
     if (QMessageBox::question(this, unlocking ? "Xác nhận mở khóa lớp" : "Xác nhận khóa lớp",
                               message, QMessageBox::Yes | QMessageBox::No,

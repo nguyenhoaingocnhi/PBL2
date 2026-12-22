@@ -14,6 +14,7 @@ AREAS = {"hai chau", "thanh khe", "lien chieu", "son tra", "ngu hanh son", "cam 
 GRADES = {str(i) for i in range(1, 13)}
 CAPACITY = 8
 MIN_LESSON_MINUTES = 60
+WEEKDAYS = ("t2", "t3", "t4", "t5", "t6", "t7", "cn")
 DELETED_PREFIX = "DELETED|"
 LOCKED_PREFIX = "LOCKED|"
 STUDENT_ID = r"SV[0-9]+"
@@ -32,6 +33,22 @@ def normalize(text):
 def subjects(text):
     parts = [normalize(s) for s in text.split(",")]
     return {ALIASES.get(s, s) for s in parts if s}
+
+
+def fits_grade(subject, grade):
+    """Cùng giới hạn với SubjectUtils::fitsGrade cho tên môn đã chuẩn hóa."""
+    if grade not in GRADES:
+        return False
+    level = int(grade)
+    if subject == "tieng viet":
+        return level <= 5
+    if subject in {"van", "ly", "hoa", "sinh", "khoa hoc tu nhien", "giao duc cong dan"}:
+        return level >= 6
+    if subject in {"tin hoc", "cong nghe"}:
+        return level >= 3
+    if subject in {"su", "dia"}:
+        return level >= 4
+    return True
 
 
 def minutes(clock):
@@ -105,13 +122,19 @@ def number(raw, digits=12):
     return int(raw)
 
 
+def class_subjects(title):
+    plain = normalize(title)
+    grades = re.findall(r"^([0-9]{1,2})\s*-", plain) + re.findall(r"\s+(?:lop|khoi) ([0-9]{1,2})$", plain)
+    return subjects(re.sub(r"^[0-9]{1,2}\s*-\s*|\s+(?:lop|khoi) [0-9]{1,2}$", "", plain)), grades
+
+
 def normalize_class(cols):
     """Đưa dòng lớp cũ về 13 cột, giữ cờ khối cũ ở cột 14 nếu có."""
     if len(cols) == 11:
         del cols[6]  # Định dạng này có thêm ngày kết thúc trước cột trạng thái.
     if len(cols) == 10:
         grade = re.search(r"^([0-9]{1,2})\s*-|\s+(?:lop|khoi)\s+([0-9]{1,2})$", normalize(cols[3]))
-        cols.extend(((grade[1] or grade[2]) if grade else "", "legacy"))
+        cols.extend(((grade[1] or grade[2]) if grade else "", "" if cols[6] == "Cần gia sư" else "legacy"))
     if len(cols) == 12:
         cols.append("")
     locked_by_status = cols[6] in {"Hoàn thành", "Đã khóa"}
@@ -125,32 +148,79 @@ class Audit:
         self.folder = folder
         self.demo = demo
         self.today = date(2026, 12, 17) if demo else date.today()
+        self.school_year = self.today.year - (self.today.month < 9)
         self.errors = set()
         self.warnings = set()
-        self.legacy_locked = set()
         self.locked_by_status = set()
+        self.requests = {}
+        self.conflicting_classes = set()
 
     def problem(self, key, message, warning=False):
         (self.warnings if warning else self.errors).add(f"{key} · {message}")
 
+    def conflict(self, key, other, message):
+        self.conflicting_classes.update((key, other))
+        self.problem(key, f"{message} với {other}", warning=not self.demo)
+
+    def check_requests(self, students, needs):
+        """Yêu cầu tìm gia sư cũ không chiếm giờ học hoặc cần hợp đồng riêng."""
+        for key, row in self.requests.items():
+            sid = row[1]
+            taught, title_grades = class_subjects(row[3])
+            if (sid not in students or not taught or not taught <= needs[sid] or
+                    any(g != students[sid][6] for g in title_grades) or
+                    (row[10] and row[10] != students[sid][6]) or len(row) == 14 or row[11] or row[12]):
+                self.problem(key, f"Yêu cầu cũ không khớp đăng ký của {sid}")
+            try:
+                schedule(row[4])
+                parse_date(row[5])
+                number(row[7])
+            except ValueError as e:
+                self.problem(key, str(e))
+        if self.requests:
+            print(f"{len(self.requests)} yêu cầu tìm gia sư từ phiên bản cũ · Không tính vào số lớp")
+
+    def check_storage(self):
+        """Không diễn giải dữ liệu giữa chừng của một giao dịch như một bộ đã lưu."""
+        markers = [f".tutorflow_{state}" for state in ("preparing", "pending", "committed")]
+        pending = [name for name in markers if (self.folder / name).exists()]
+        if pending:
+            self.problem(", ".join(pending), "Còn nhật ký giao dịch. Kiểm tra lại sau khi ứng dụng phục hồi dữ liệu")
+        for name in ("student.txt", "tutor.txt", "class.txt", "contracts.txt"):
+            if not pending:
+                for suffix in (".stage", ".backup"):
+                    other = self.folder / (name + suffix)
+                    if other.exists() or other.is_symlink():
+                        self.problem(other.name, "Tệp giao dịch không có nhật ký. Cần sao lưu và kiểm tra")
+        temporary = self.folder / "contracts.txt.tmp"
+        if temporary.exists() or temporary.is_symlink():
+            self.problem(temporary.name, "Còn tệp tạm, chưa thể ghi sổ thu")
+
     def load(self, filename, schema):
         rows, separate = {}, {}
         is_class = filename == "class.txt"
+        is_ledger = filename == "contracts.txt"
         try:
-            lines = (self.folder / filename).read_text(encoding="utf-8-sig").splitlines()
+            path = self.folder / filename
+            if path.is_symlink() or not path.is_file():
+                self.problem(filename, "Thiếu tệp dữ liệu thông thường hoặc đường dẫn là liên kết")
+                return rows, separate
+            lines = path.read_text(encoding="utf-8-sig").splitlines()
         except (OSError, UnicodeError):
             self.problem(filename, "Không đọc được tệp UTF-8")
             return rows, separate
         for line_no, line in enumerate(lines, 1):
-            if not line.strip() or line.startswith("#"):
+            # Sổ thu giữ nguyên khoảng trắng và là tệp duy nhất hỗ trợ dòng chú thích.
+            if not is_ledger:
+                line = line.strip()
+            if not line or (is_ledger and line.startswith("#")):
                 continue
             # Chỉ class.txt dùng LOCKED|. DELETED| của lớp cũ cũng là một lớp đã khóa.
-            legacy = line.startswith(DELETED_PREFIX)
-            marked = legacy or (is_class and line.startswith(LOCKED_PREFIX))
+            marked = line.startswith(DELETED_PREFIX) or (is_class and line.startswith(LOCKED_PREFIX))
             if marked:
                 line = line.partition("|")[2]
-            cols = [item.strip() for item in line.split("|")]
-            tag = cols.pop(0) if filename == "contracts.txt" else ""
+            cols = line.split("|") if is_ledger else [item.strip() for item in line.split("|")]
+            tag = cols.pop(0) if is_ledger else ""
             widths, pattern = schema.get(tag, ((), ""))
             if marked and tag == "P":
                 self.problem(f"{filename} #{line_no}", "Phiếu thu chỉ được hủy bằng cờ VOID")
@@ -158,31 +228,33 @@ class Audit:
                 self.problem(f"{filename} #{line_no}", "Loại bản ghi hoặc mã không hợp lệ")
             elif len(cols) not in widths:
                 self.problem(cols[0], "Sai số cột")
-            elif cols[0] in rows or cols[0] in separate:
+            elif cols[0] in rows or cols[0] in separate or (is_class and cols[0] in self.requests):
                 self.problem(cols[0], "Trùng mã trong tệp, kể cả lớp đã khóa hoặc bản ghi cũ")
             else:
                 if is_class:
                     if normalize_class(cols):
                         self.locked_by_status.add(cols[0])
                         marked = True
+                    if not marked and not cols[2] and cols[6] == "Cần gia sư":
+                        self.requests[cols[0]] = cols
+                        continue
                     if cols[6] != "Đang mở":
                         self.problem(cols[0], "Trạng thái lớp không hợp lệ")
                         continue
-                    if legacy:
-                        self.legacy_locked.add(cols[0])
                 target = separate if marked else rows
                 target[cols[0]] = cols
         return rows, separate
 
     def run(self):
-        students, deleted_students = self.load("student.txt", {"": ((15, 16, 17), STUDENT_ID)})
-        tutors, deleted_tutors = self.load("tutor.txt", {"": ((16,), TUTOR_ID)})
+        self.check_storage()
+        students, deleted_students = self.load("student.txt", {"": ((14, 15, 16, 17), STUDENT_ID)})
+        tutors, deleted_tutors = self.load("tutor.txt", {"": ((15, 16), TUTOR_ID)})
         classes, locked_classes = self.load("class.txt", {"": ((10, 11, 12, 13, 14), CLASS_ID)})
         ledger, deleted_contracts = self.load("contracts.txt", {
             "C": ((8, 9), r"CT[CST][0-9]{1,16}"), "P": ((5, 8), r"PAY[0-9]{1,16}")})
         availability, needs, grades, fees = {}, {}, {}, {}
         locked_students = set()
-        students_with_grade_year = set()
+        grade_years = {}
         contacts = {}
         # Hồ sơ đã xóa ở phiên bản cũ vẫn có thể được tham chiếu bởi lớp đã khóa.
         for key, row in {**students, **tutors, **deleted_students, **deleted_tutors}.items():
@@ -191,7 +263,7 @@ class Audit:
             needs[key] = subjects(row[7 if student else 6])
             if not needs[key] or row[13] not in {"true", "false"}:
                 self.problem(key, "Thiếu môn hoặc sai trạng thái hồ sơ")
-            if not row[1] or not re.fullmatch("0[0-9]{8,10}", re.sub(r"[\s.-]", "", row[2])):
+            if not row[1] or not re.fullmatch("0[0-9]{8,10}", re.sub(r"[ .-]", "", row[2])):
                 self.problem(key, "Tên hoặc số điện thoại không hợp lệ")
             if self.demo and not removed:
                 for label, value in zip(("Họ tên", "Điện thoại", "Địa chỉ"), row[1:4]):
@@ -199,8 +271,14 @@ class Audit:
                     if not value or contacts.setdefault(token, key) != key:
                         self.problem(key, f"{label} trống hoặc trùng với {contacts.get(token, '')}")
             if student:
-                if row[6] not in GRADES or not row[14].startswith("area="):
-                    self.problem(key, "Khối hoặc cột khu vực không hợp lệ")
+                if row[6] not in GRADES:
+                    self.problem(key, "Khối học sinh phải từ 1 đến 12")
+                elif not removed and any(not fits_grade(subject, row[6]) for subject in needs[key]):
+                    self.problem(key, f"Môn đăng ký chưa phù hợp khối {row[6]}", warning=not self.demo)
+                has_area = len(row) > 14 and row[14].startswith("area=")
+                misplaced_flag = len(row) == 15 and row[14].startswith(("locked=", "gradeYear="))
+                if not has_area and (len(row) > 15 or misplaced_flag):
+                    self.problem(key, "Cờ khóa và mốc năm học phải đứng sau cột area=")
                 # Sau khu vực có thể có cờ khóa, rồi đến mốc năm học của khối hiện tại.
                 extra = row[15:]
                 if extra and extra[0].startswith("locked="):
@@ -214,23 +292,43 @@ class Audit:
                     if len(extra) != 1 or not year or int(year[1]) < 1900:
                         self.problem(key, "Mốc năm học phải có dạng gradeYear=YYYY từ 1900 đến 9999")
                     elif not removed:
-                        students_with_grade_year.add(key)
-                areas = row[14][5:]
+                        grade_years[key] = int(year[1])
+                        if grade_years[key] > self.school_year:
+                            self.problem(key, f"Mốc năm học {year[1]} sau năm học hiện tại {self.school_year}",
+                                         warning=not self.demo)
+                        elif grade_years[key] < self.school_year and row[6] in GRADES:
+                            target = min(12, int(row[6]) + self.school_year - grade_years[key])
+                            self.problem(key, f"Cần cập nhật mốc {year[1]} lên {self.school_year}, khối dự kiến {target}",
+                                         warning=not self.demo)
+                areas = row[14][5:] if has_area else ""
             else:
-                grades[key] = {g.strip() for g in row[15][7:].split(",")}
-                if not row[15].startswith("grades=") or not grades[key] <= GRADES:
+                raw = row[15][7:] if len(row) == 16 and row[15].startswith("grades=") else ""
+                grades[key] = {g.strip() for g in raw.split(",") if g.strip()}
+                if not grades[key] <= GRADES:
                     self.problem(key, "Khối dạy không hợp lệ")
+                elif not removed and not grades[key]:
+                    self.problem(key, "Thiếu khối dạy, chưa thể ghép lớp mới", warning=not self.demo)
+                elif not removed and any(not any(fits_grade(subject, grade) for grade in grades[key])
+                                         for subject in needs[key]):
+                    self.problem(key, "Có môn dạy chưa phù hợp với khối đăng ký", warning=not self.demo)
                 areas = row[12]
             if areas and any(re.sub(r"^(quan|huyen dao|huyen) ", "", normalize(a)) not in AREAS
                              for a in (areas.split(",") if not student else [areas])):
                 self.problem(key, "Khu vực không hợp lệ")
             try:
                 availability[key] = schedule_windows(row[8 if student else 11], student)
-                if student and not removed:
-                    window_count = sum(len(windows) for windows in availability[key].values())
+                if not removed:
+                    durations = [end - start for windows in availability[key].values() for start, end, _ in windows]
+                    usable = sum(duration >= MIN_LESSON_MINUTES for duration in durations)
+                    if usable < len(durations):
+                        self.problem(key, f"{len(durations) - usable} khung rảnh dưới {MIN_LESSON_MINUTES} phút",
+                                     warning=not self.demo)
                     minimum = 2 * len(needs[key])
-                    if window_count < minimum:
-                        self.problem(key, f"Cần tối thiểu {minimum} khung rảnh cho các môn đã đăng ký")
+                    if student and usable < minimum:
+                        self.problem(key, f"Có {usable}/{minimum} khung rảnh đủ thời lượng theo quy tắc tạo hồ sơ mới (2 khung/môn)",
+                                     warning=not self.demo)
+                    if not student and row[13] == "true" and not durations:
+                        self.problem(key, "Gia sư đang nhận lớp nhưng chưa có lịch rảnh", warning=not self.demo)
                 fees[key] = number(row[11 if student else 10])
                 birth = parse_date(row[5])
                 if not student:
@@ -244,7 +342,7 @@ class Audit:
                 if self.demo and student and row[6] in GRADES:
                     if birth.year != today.year - 5 - int(row[6]):
                         self.problem(key, "Năm sinh không khớp khối của năm học 2026–2027")
-                if not student and experience > age - 16:
+                if not student and experience > age - 15:
                     self.problem(key, "Số năm kinh nghiệm vượt quá tuổi có thể đi dạy", warning=not self.demo)
                 low, high = (5, 25) if student else (16, 70)
                 if not low <= age <= high:
@@ -252,9 +350,13 @@ class Audit:
             except ValueError as e:
                 self.problem(key, str(e))
 
+        missing_year = students.keys() - grade_years.keys()
+        if missing_year:
+            print(f"{len(missing_year)} hồ sơ chưa có mốc năm học hợp lệ · Khi đặt mốc đầu tiên, giữ nguyên khối")
+        self.check_requests(students, needs)
         booked = defaultdict(lambda: defaultdict(list))
         enrolled, roster = defaultdict(set), defaultdict(set)
-        assigned, pairs = {}, {}
+        assigned, pairs = defaultdict(set), defaultdict(set)
         for key, row in {**classes, **locked_classes}.items():
             _, sid, tid, title, hours, start, _, cost, created, updated, grade, exception, consent = row[:13]
             previous_grade = len(row) == 14 and row[13] == "previousGrade=true"
@@ -276,10 +378,17 @@ class Audit:
                     self.problem(key, "Ngày sửa trước ngày tạo")
                 started = parse_date(start)
                 slots = schedule(hours)
+                weekday = WEEKDAYS[started.weekday()]
+                if not locked:
+                    if not slots:
+                        self.problem(key, "Lớp đang mở chưa có lịch học", warning=not self.demo)
+                    elif any(end - begin < MIN_LESSON_MINUTES for begin, end, _ in slots.values()):
+                        self.problem(key, f"Lớp cũ có buổi học dưới {MIN_LESSON_MINUTES} phút", warning=not self.demo)
+                    if not self.demo and started > self.today and weekday not in slots:
+                        self.problem(key, f"Lịch thiếu buổi đầu ngày {start} ({weekday.upper()})", warning=True)
                 if self.demo:
                     if not parse_date(created) <= started <= parse_date(updated) <= self.today:
                         self.problem(key, "Ngày tạo, bắt đầu và cập nhật lớp không đúng thứ tự")
-                    weekday = ("t2", "t3", "t4", "t5", "t6", "t7", "cn")[started.weekday()]
                     if weekday not in slots or any(not timed for _, _, timed in slots.values()):
                         self.problem(key, "Lịch thiếu giờ hoặc ngày đầu không khớp lịch học")
                     # Lớp hè từ tháng 6 chuẩn bị cho khối mới bắt đầu vào tháng 9.
@@ -293,11 +402,16 @@ class Audit:
                 continue
             if not rate:
                 self.problem(key, "Lớp đã ghép phải có học phí dương")
-            plain = normalize(title)
-            title_grades = re.findall(r"^([0-9]+)\s*-", plain) + re.findall(r"(?:lop|khoi) ([0-9]+)$", plain)
-            taught = subjects(re.sub(r"^[0-9]+\s*-\s*|\s+(?:lop|khoi) [0-9]+$", "", plain))
-            if not taught or grade not in GRADES or any(g != grade for g in title_grades):
+            taught, title_grades = class_subjects(title)
+            if not grade and not locked and students[sid][6] in GRADES:
+                grade = students[sid][6]
+                self.problem(key, f"Lớp cũ chưa ghi khối, dùng khối {grade} của {sid}", warning=not self.demo)
+            if not taught or (grade and grade not in GRADES) or any(g != grade for g in title_grades):
                 self.problem(key, "Tên lớp thiếu môn hoặc sai khối")
+            elif len(taught) != title.count(",") + 1:
+                self.problem(key, "Tên lớp có môn trống hoặc lặp lại", warning=not self.demo)
+            elif not locked and any(not fits_grade(subject, grade) for subject in taught):
+                self.problem(key, f"Môn của lớp chưa phù hợp khối {grade}", warning=not self.demo)
             if self.demo:
                 if tid not in tutors or not taught <= needs[tid] or grade not in grades[tid] or rate != fees.get(tid):
                     self.problem(key, "Môn, khối hoặc học phí không khớp gia sư mẫu")
@@ -306,7 +420,7 @@ class Audit:
             student_grade = students[sid][6]
             grade_matches = grade == student_grade
             if previous_grade:
-                grade_matches = (sid in students_with_grade_year and grade in GRADES and
+                grade_matches = (sid in grade_years and grade in GRADES and
                                  student_grade in GRADES and int(grade) < int(student_grade))
             if not grade_matches:
                 self.problem(key, f"Khối không khớp {sid}")
@@ -326,19 +440,19 @@ class Audit:
                         self.problem(key, f"Chưa ghi giờ cụ thể ({day.upper()})", warning=True)
                     for a, b, other in booked[person][day]:
                         if begin < b and a < end:
-                            self.problem(key, f"Trùng lịch {other} của {person}", warning=not self.demo)
+                            self.conflict(key, other, f"Trùng lịch của {person}")
                     booked[person][day].append((begin, end, key))
             if not taught <= needs[tid]:
                 self.problem(key, f"Gia sư {tid} không dạy đủ môn", warning=not self.demo)
             if grade in GRADES and grade not in grades[tid]:
                 self.problem(key, f"Gia sư {tid} không đăng ký khối {grade}", warning=not self.demo)
-            if (sid, tid) in pairs:
-                self.problem(key, f"Trùng cặp học sinh và gia sư với {pairs[sid, tid]}", warning=not self.demo)
-            pairs[sid, tid] = key
+            for other in pairs[sid, tid]:
+                self.conflict(key, other, "Trùng cặp học sinh và gia sư")
+            pairs[sid, tid].add(key)
             for subject in taught:
-                previous = assigned.setdefault((sid, subject), key)
-                if previous != key:
-                    self.problem(key, f"Trùng môn đã ghép với {previous}", warning=not self.demo)
+                for previous in assigned[sid, subject]:
+                    self.conflict(key, previous, "Trùng môn đã ghép")
+                assigned[sid, subject].add(key)
             enrolled[sid].update(taught)
             roster[tid].add(sid)
 
@@ -357,7 +471,10 @@ class Audit:
                 self.problem(tid, f"Sĩ số đã lưu khác số học sinh thực tế {count}")
             if count > CAPACITY:
                 self.problem(tid, f"Số học sinh thực tế {count}, giới hạn ghép mới {CAPACITY}", warning=not self.demo)
-            if t[13] == "true" and count < CAPACITY and fees.get(tid) and needs[tid] and grades[tid] <= GRADES:
+                self.conflicting_classes.update(k for k, row in classes.items() if row[2] == tid)
+            valid_grades = grades[tid] <= GRADES and any(
+                fits_grade(subject, grade) for grade in grades[tid] for subject in needs[tid])
+            if t[13] == "true" and count < CAPACITY and fees.get(tid) and valid_grades:
                 free = free_days(availability.get(tid, {}), booked[tid])
                 available += free > 0
         waiting = len(students) - full - len(locked_students) - no_schedule
@@ -365,12 +482,11 @@ class Audit:
               f"Hết lịch rảnh {no_schedule} · Đã khóa {len(locked_students)}")
         locked = sum(row[13] == "false" for row in tutors.values())
         print(f"{len(tutors)} gia sư · Sẵn sàng {available} · Đã khóa {locked}")
-        unscheduled = [key for key, row in classes.items() if not row[4]]
         print(f"Tổng lớp {len(classes) + len(locked_classes)} · Đang mở {len(classes)} · Đã khóa {len(locked_classes)}")
         if self.locked_by_status:
             print(f"Đã tính {len(self.locked_by_status)} lớp có trạng thái cũ vào nhóm đã khóa")
-        if unscheduled:
-            print("Lớp đang mở chưa ghi lịch · " + ", ".join(unscheduled))
+        if self.conflicting_classes:
+            print(f"{len(self.conflicting_classes)} lớp đang xung đột · " + ", ".join(sorted(self.conflicting_classes)))
         if self.demo:
             if len(classes) != 48 or len(locked_classes) != 48:
                 self.problem("class.txt", "Bộ mẫu cần 48 lớp đang mở và 48 lớp đã khóa")
@@ -401,7 +517,8 @@ class Audit:
             for tid, tutor in tutors.items():
                 if tutor[13] != "true" or sid in roster[tid] or len(roster[tid]) >= CAPACITY:
                     continue
-                if profile[6] not in grades[tid] or not missing <= needs[tid]:
+                if (profile[6] not in grades[tid] or not missing <= needs[tid] or
+                        not all(fits_grade(subject, profile[6]) for subject in missing)):
                     continue
                 if not fees.get(tid) or (fees.get(sid) and fees[tid] > fees[sid]):
                     continue
@@ -424,7 +541,7 @@ class Audit:
         links = {"STUDENT": ("CTS", STUDENT_ID, students), "TUTOR": ("CTT", TUTOR_ID, tutors),
                  "CLASS": ("CTC", CLASS_ID, all_classes)}
         linked_classes, issued, commissions = {}, {}, {}
-        class_numbers, archived_fees = set(), {}
+        class_numbers, archived_fees = {}, {}
         in_force = set()
         paid = Counter()
         # Kiểm tra cả lớp chưa có hợp đồng vì ứng dụng sẽ cấp mã khi đồng bộ.
@@ -455,10 +572,12 @@ class Audit:
                 if not digits or len(ref[2:]) > 16:
                     self.problem(key, f"Số lớp không hợp lệ trong mã {ref}")
                 elif expected in class_numbers:
-                    self.problem(key, f"Nhiều hợp đồng cùng số lớp {ref}, kể cả bản ghi đã xóa ở phiên bản cũ")
+                    self.problem(key, f"Trùng mã sau đồng bộ {expected} với {class_numbers[expected]}, sổ chỉ được đọc")
+                elif digits in reserved and reserved[digits] != ref:
+                    self.problem(key, f"Mã sau đồng bộ {expected} đã dành cho {reserved[digits]}")
                 elif key != expected:
                     self.problem(key, f"Lớp {ref} cần đổi mã hợp đồng thành {expected}", warning=not self.demo)
-                class_numbers.add(expected)
+                class_numbers[expected] = key
             if active not in {"0", "1"} or int(key[3:]) == 0:
                 self.problem(key, "Trạng thái hoặc mã hợp đồng không hợp lệ")
             try:
@@ -476,6 +595,8 @@ class Audit:
                 if key in deleted:
                     if kind == "CLASS":
                         archived_fees[ref] = commission
+                        if ref in all_classes and issued_on > self.today:
+                            self.problem(key, "Không thể khôi phục hợp đồng lớp có ngày lập ở tương lai")
                     continue
                 if ref not in records:
                     self.problem(key, f"Không tìm thấy {ref} trong dữ liệu đang dùng")
@@ -488,7 +609,7 @@ class Audit:
                     # Đối chiếu theo lớp, kể cả hợp đồng cũ mang cờ MANUAL hoặc chưa có cờ.
                     if ref in locked_classes and active == "1" and ref not in self.locked_by_status:
                         self.problem(key, f"Hợp đồng còn hiệu lực dù lớp {ref} đã khóa", warning=not self.demo)
-                    if ref in classes and row[8:] == ["CLASS"]:
+                    if ref in classes and active == "0":
                         self.problem(key, f"Cần mở lại hợp đồng theo lớp {ref} chưa khóa", warning=not self.demo)
                     active = "1" if ref in classes else "0"
                     if ref in linked_classes:
@@ -499,16 +620,20 @@ class Audit:
             except ValueError as e:
                 self.problem(key, str(e))
         missing = classes.keys() - linked_classes.keys()
-        if missing:
-            self.problem("contracts.txt", f"{len(missing)} lớp cần đồng bộ hợp đồng khi mở ứng dụng",
-                         warning=not self.demo)
         missing_locked = locked_classes.keys() - linked_classes.keys()
-        legacy = missing_locked & self.legacy_locked if not self.demo else set()
-        if legacy:
-            print(f"Đồng bộ lớp khóa từ phiên bản cũ · Cần tạo {len(legacy - archived_fees.keys())} hợp đồng · "
-                  f"Cần lấy lại {len(legacy & archived_fees.keys())} hợp đồng")
-        for ref in missing_locked - legacy:
-            self.problem(ref, "Lớp đã khóa thiếu hợp đồng đã hủy")
+        to_create = (missing | missing_locked) - archived_fees.keys()
+        for ref in sorted(to_create):
+            if ref in self.conflicting_classes:
+                self.problem(ref, "Chưa thể lập hợp đồng mới vì lớp đang xung đột")
+            try:
+                if parse_date(all_classes[ref][8]) > self.today:
+                    self.problem(ref, "Không thể lập hợp đồng cho lớp có ngày tạo ở tương lai")
+            except ValueError:
+                self.problem(ref, "Thiếu ngày tạo lớp hợp lệ để lập hợp đồng")
+        if missing or missing_locked:
+            self.problem("contracts.txt", f"Cần lập {len(to_create)} và khôi phục "
+                         f"{len(missing) + len(missing_locked) - len(to_create)} hợp đồng lớp",
+                         warning=not self.demo)
         voided = 0
         for key, row in ledger.items():
             if not key.startswith("PAY"):
@@ -529,7 +654,7 @@ class Audit:
                     self.problem(key, "Mã thanh toán hoặc số tiền phải dương")
                 if len(row) == 8:
                     flag, void_date, reason = row[5:]
-                    if flag != "VOID" or not reason:
+                    if flag != "VOID" or not reason.strip():
                         self.problem(key, "Phiếu thu đã hủy cần có cờ VOID và lý do")
                     voided_on = parse_date(void_date)
                     if voided_on < paid_on:
@@ -550,6 +675,9 @@ class Audit:
         revenue = sum(paid.values())
         if revenue > 2**63 - 1:
             self.problem("contracts.txt", "Doanh thu vượt giới hạn lưu trữ")
+        if self.errors:
+            print("Chưa thể xác nhận doanh thu và công nợ sau đối chiếu. Hãy kiểm tra các lỗi bên dưới.")
+            return
         stored_active = {key for key in issued if ledger[key][6] == "1"}
         if stored_active != in_force:
             before = sum(commissions[k] - paid[k] for k in stored_active)
@@ -562,6 +690,8 @@ class Audit:
         # Lớp thiếu hợp đồng được cấp hợp đồng phí 0 hoặc lấy lại bản cũ chưa có phiếu thu.
         due = sum(commissions[k] - paid[k] for k in in_force)
         due += sum(archived_fees.get(ref, 0) for ref in missing)
+        if due > 2**63 - 1:
+            self.problem("contracts.txt", "Tổng công nợ vượt giới hạn hiển thị của ứng dụng", warning=True)
         active = len(in_force) + len(missing)
         total = len(issued) + len(missing) + len(missing_locked)
         print(f"{total} hợp đồng sau đối chiếu · Có hiệu lực {active} · Đã hủy {total - active}")

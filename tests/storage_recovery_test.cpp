@@ -1,3 +1,13 @@
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <thread>
+#endif
+
+#include "ClassService.h"
+#include "ContractService.h"
 #include "FileManager.h"
 
 #include <chrono>
@@ -326,6 +336,320 @@ void invalidClassMarkers() {
         for (auto* item : classes) delete item;
     }
 }
+
+const std::string ledger =
+    "C|CTC1|CLASS|LH001|01/01/2026|150000|400000|1|\n"
+    "P|PAY1|CTC1|02/01/2026|150000|\n";
+const std::string openLesson =
+    "LH001|SV001|GS001|5 - Toán|T2 08:00-09:00|31/01/2095|Đang mở|150000|01/01/2026|01/01/2026|5||\n";
+
+struct LoadedLists {
+    Vector<Student*> students = FileManager::loadStudents();
+    Vector<Tutor*> tutors = FileManager::loadTutors();
+    Vector<TutoringClass*> classes = FileManager::loadClasses();
+    ClassService service{students, tutors, classes};
+
+    LoadedLists() = default;
+    LoadedLists(const LoadedLists&) = delete;
+    LoadedLists& operator=(const LoadedLists&) = delete;
+    ~LoadedLists() {
+        for (auto* item : students) delete item;
+        for (auto* item : tutors) delete item;
+        for (auto* item : classes) delete item;
+    }
+};
+
+void seedLedger(const TestDirectory& data) {
+    data.put("student.txt", "SV001|A||||01/01/2016|5|Toán|T2 08:00-10:00|||200000||true|area=Hải Châu\n");
+    data.put("tutor.txt", "GS001|B||||01/01/1990|Toán|Đại học|3||150000|T2 08:00-10:00|Hải Châu|true|1|grades=5\n");
+    data.put("class.txt", openLesson);
+    data.put("contracts.txt", ledger);
+}
+
+#ifdef _WIN32
+HANDLE openReader(const fs::path& file) {
+    HANDLE reader = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    CHECK(reader != INVALID_HANDLE_VALUE);
+    return reader;
+}
+
+void temporaryFileLock() {
+    TestDirectory data;
+    seedLedger(data);
+    LoadedLists lists;
+    CHECK(FileManager::protectLoadedFiles());
+    lists.service.synchronize();
+    std::string error;
+    const auto file = data.dir / "contracts.txt";
+    const auto oldStudent = data.get("student.txt"), oldTutor = data.get("tutor.txt");
+    // Nếu sổ đang bị giữ, cả lớp, hồ sơ và sổ phải cùng trở về trạng thái trước khi lưu.
+    HANDLE reader = openReader(file);
+    const bool blocked = !lists.service.lockClass("LH001", error);
+    CloseHandle(reader);
+    CHECK(blocked && FileManager::recoverIfNeeded() && lists.classes.size() == 1);
+    CHECK(data.get("student.txt") == oldStudent && data.get("tutor.txt") == oldTutor);
+    CHECK(data.get("class.txt") == openLesson && data.get("contracts.txt") == ledger);
+    CHECK(lists.students[0]->getIsMatched() && lists.tutors[0]->getCurrentStudents() == 1);
+
+    // Một trình đọc thả tệp sau vài chục mili giây không làm hỏng lần lưu tiếp theo.
+    reader = openReader(file);
+    std::thread release([reader] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        CloseHandle(reader);
+    });
+    const bool saved = lists.service.lockClass("LH001", error);
+    release.join();
+    CHECK(saved && lists.classes.empty());
+    ContractService book(lists.students, lists.tutors, lists.classes);
+    CHECK(book.reload(error) && book.forClass("LH001") && !book.forClass("LH001")->active);
+    CHECK(book.totalRevenue() == 150000 && book.outstanding("CTC1") == 0);
+
+    // Nếu sổ bị sửa trong lúc chờ, hoàn tác ba tệp đã thay và giữ bản sửa bên ngoài.
+    const auto lockedStudent = data.get("student.txt"), lockedTutor = data.get("tutor.txt");
+    const auto lockedClass = data.get("class.txt"), lockedLedger = data.get("contracts.txt");
+    reader = openReader(file);
+    std::thread edit([&data] {
+        const auto pending = data.dir / ".tutorflow_pending";
+        for (int i = 0; i < 500; ++i) {
+            if (fs::exists(pending)) {
+                std::ofstream(data.dir / "contracts.txt", std::ios::binary | std::ios::app) << "# other\n";
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    });
+    const bool rejected = !lists.service.unlockClass("LH001", error);
+    edit.join();
+    CloseHandle(reader);
+    CHECK(rejected && lists.classes.empty() && !FileManager::storageError().empty());
+    CHECK(data.get("student.txt") == lockedStudent && data.get("tutor.txt") == lockedTutor);
+    CHECK(data.get("class.txt") == lockedClass && data.get("contracts.txt") == lockedLedger + "# other\n");
+}
+
+void editAnotherFileWhileWaiting() {
+    enum class Change { LaterLedger, ReplacedStudent, StudentDuringPayment };
+    for (auto change : {Change::LaterLedger, Change::ReplacedStudent, Change::StudentDuringPayment}) {
+        TestDirectory data;
+        seedLedger(data);
+        LoadedLists lists;
+        CHECK(FileManager::protectLoadedFiles());
+        lists.service.synchronize();
+        ContractService book(lists.students, lists.tutors, lists.classes);
+        const bool payment = change == Change::StudentDuringPayment;
+        const bool editLedger = change == Change::LaterLedger;
+        const auto oldStudent = data.get("student.txt"), oldTutor = data.get("tutor.txt");
+        auto studentAfter = oldStudent, ledgerAfter = ledger;
+        if (editLedger) ledgerAfter += "P|PAY2|CTC1|03/01/2026|50000|\n";
+        else studentAfter.replace(studentAfter.find("|A|"), 3, "|C|");
+
+        // Giữ một tệp khi ghi, rồi sửa tệp khác trước khi cho phép thay tệp đang giữ.
+        HANDLE reader = openReader(data.dir / (editLedger ? "student.txt" : "contracts.txt"));
+        bool edited = false;
+        std::thread edit([&] {
+            const auto marker = data.dir / (payment ? "contracts.txt.tmp" : ".tutorflow_pending");
+            const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            while (std::chrono::steady_clock::now() < limit) {
+                // Khi class.txt.stage đã được chuyển đi, hồ sơ học sinh đã được thay.
+                if (fs::exists(marker) &&
+                    (change != Change::ReplacedStudent || !fs::exists(data.dir / "class.txt.stage"))) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                    std::ofstream file(data.dir / (editLedger ? "contracts.txt" : "student.txt"), std::ios::binary);
+                    file << (editLedger ? ledgerAfter : studentAfter);
+                    file.close();
+                    edited = file.good();
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            CloseHandle(reader);
+        });
+        std::string error;
+        const bool saved = payment ? book.addPayment({"", "CTC1", "03/01/2026", 20000, ""}, error)
+                                   : lists.service.lockClass("LH001", error);
+        edit.join();
+        if (!edited || saved || FileManager::storageError().empty()) {
+            std::cerr << "change=" << static_cast<int>(change) << " edited=" << edited << " saved=" << saved
+                      << " service=" << error << " recovery=" << FileManager::recoveryError()
+                      << " storage=" << FileManager::storageError() << std::endl;
+        }
+        CHECK(edited && !saved && !FileManager::storageError().empty());
+        CHECK(lists.classes.size() == 1 && lists.students[0]->getIsMatched());
+        CHECK(book.totalRevenue() == 150000 && book.outstanding("CTC1") == 250000);
+        CHECK(data.get("contracts.txt") == ledgerAfter && data.get("student.txt") == studentAfter);
+        CHECK(data.get("tutor.txt") == oldTutor && data.get("class.txt") == openLesson);
+    }
+}
+#endif
+
+void validateClassHistoryDates() {
+    const auto prefix = openLesson.substr(0, openLesson.find("01/01/2026"));
+    const std::string request = "LH002|SV001||5 - Toán|T2|01/09/2026|Cần gia sư|150000|";
+    for (const auto& row : {prefix + "31/02/2026|01/03/2026|5||\n",
+                            prefix + "01/01/2026|29/02/2026|5||\n",
+                            prefix + "01/01/2026||5||\n",
+                            "LOCKED|" + prefix + "01/01/2026|31/12/2025|5||\n",
+                            "DELETED|" + prefix + "01/01/2026|31/04/2026\n",
+                            request + "|31/02/2026\n"}) {
+        TestDirectory data;
+        seedLedger(data);
+        data.put("class.txt", row);
+        LoadedLists lists;
+        CHECK(FileManager::storageError().find("class.txt") != std::string::npos);
+        CHECK(!FileManager::saveAll(lists.students, lists.tutors, lists.classes));
+        CHECK(!FileManager::saveTextFile("contracts.txt", "# replacement\n"));
+        CHECK(data.get("class.txt") == row && data.get("contracts.txt") == ledger);
+    }
+    {
+        TestDirectory data;
+        seedLedger(data);
+        const auto original = openLesson + request + "|\n";
+        data.put("class.txt", original);
+        LoadedLists lists;
+        CHECK(FileManager::protectLoadedFiles() && lists.classes.size() == 1);
+        CHECK(data.get("class.txt") == original);
+        auto badDate = *lists.classes[0];
+        badDate.setUpdatedAt("31/12/2025");
+        std::string error;
+        CHECK(!lists.service.update("LH001", badDate, error) && error.find("Ngày tạo") != std::string::npos);
+        lists.classes[0]->setUpdatedAt("31/12/2025");
+        CHECK(!FileManager::saveAll(lists.students, lists.tutors, lists.classes));
+        CHECK(data.get("class.txt") == original && data.get("contracts.txt") == ledger);
+    }
+}
+
+void failedProfileLock() {
+    TestDirectory data;
+    seedLedger(data);
+    LoadedLists lists;
+    CHECK(FileManager::protectLoadedFiles());
+    lists.service.synchronize();
+    std::string error;
+    data.put("contracts.txt", ledger + "# other\n");
+    auto& s = *lists.students[0];
+    auto& t = *lists.tutors[0];
+    CHECK(!lists.service.setStudentLocked(s, true, error));
+    CHECK(!s.getIsLocked() && s.getIsMatched() && s.getEnrolledClasses().size() == 1);
+    CHECK(!lists.service.setTutorLocked(t, true, error));
+    CHECK(t.getIsAvailable() && t.getCurrentStudents() == 1 && t.getTeachingClasses().size() == 1);
+    CHECK(data.get("contracts.txt") == ledger + "# other\n" && data.get("class.txt") == openLesson);
+}
+
+void protectLedgerBetweenSaves() {
+    TestDirectory data;
+    seedLedger(data);
+    data.put("contracts.txt", "\xEF\xBB\xBF" + ledger + "\r\n");
+    LoadedLists lists;
+    CHECK(FileManager::protectLoadedFiles());
+    lists.service.synchronize();
+    ContractService book(lists.students, lists.tutors, lists.classes);
+    std::string error;
+    CHECK(book.writeBlockReason().empty());
+    CHECK(book.addPayment({"", "CTC1", "03/01/2026", 20000, ""}, error));
+    CHECK(lists.service.lockClass("LH001", error));
+    CHECK(book.reload(error) && book.totalPaid("CTC1") == 170000 && book.outstanding("CTC1") == 0);
+    CHECK(lists.service.unlockClass("LH001", error));
+    CHECK(book.reload(error) && book.outstanding("CTC1") == 230000);
+    CHECK(book.writeBlockReason().empty());
+
+    // Mô phỏng một phiếu mới được ghi ngay sau khi lớp chuẩn bị khóa.
+    std::optional<std::string> prepared;
+    CHECK(book.prepareClassCancellation("LH001", prepared, error) && prepared);
+    const auto external = data.get("contracts.txt") + "P|PAY99|CTC1|04/01/2026|200000|\n";
+    const auto original = data.get("class.txt");
+    data.put("contracts.txt", external);
+    Trash::Change lock{Trash::Kind::Class, "LH001", lists.classes[0]->toString()};
+    Vector<TutoringClass*> none;
+    CHECK(!FileManager::saveAll(lists.students, lists.tutors, none, &lock, prepared));
+    CHECK(FileManager::storageError().find("contracts.txt") != std::string::npos);
+    CHECK(!FileManager::protectLoadedFiles());
+    CHECK(book.reload(error) && book.totalPaid("CTC1") == 370000);
+    CHECK(!book.writeBlockReason().empty());
+    CHECK(!book.voidPayment("PAY99", "Sai số tiền", error));
+    CHECK(data.get("contracts.txt") == external && data.get("class.txt") == original);
+
+    FileManager::setDataDirectory(data.dir.string());
+    LoadedLists fresh;
+    CHECK(FileManager::protectLoadedFiles());
+    ContractService current(fresh.students, fresh.tutors, fresh.classes);
+    CHECK(current.writeBlockReason().empty() && current.totalPaid("CTC1") == 370000);
+    data.put("contracts.txt", "");
+    CHECK(!fresh.service.lockClass("LH001", error));
+    CHECK(fresh.classes.size() == 1 && data.get("class.txt") == original && data.get("contracts.txt").empty());
+}
+
+void ambiguousLedgerIsReadOnly() {
+    TestDirectory data;
+    seedLedger(data);
+    const auto ambiguous = ledger + "DELETED|C|CTC2|CLASS|LH001|01/01/2026|150000|400000|1|\n";
+    data.put("contracts.txt", ambiguous);
+    LoadedLists lists;
+    CHECK(FileManager::protectLoadedFiles());
+    ContractService sync(lists.students, lists.tutors, lists.classes);
+    std::string error;
+    CHECK(!sync.ensureClassContracts(error));
+
+    // Trang hợp đồng tạo dịch vụ riêng sau lần đồng bộ đầu tiên.
+    ContractService page(lists.students, lists.tutors, lists.classes);
+    CHECK(page.reload(error) && !page.writeBlockReason().empty());
+    CHECK(!page.addPayment({"", "CTC1", "03/01/2026", 50000, ""}, error));
+    CHECK(!page.voidPayment("PAY1", "Sai ngày", error));
+    CHECK(page.find("CTC1"));
+    auto edit = *page.find("CTC1");
+    edit.commission = 450000;
+    CHECK(!page.update(edit.id, edit, error));
+    CHECK(page.totalPaid("CTC1") == 150000 && page.outstanding("CTC1") == 250000);
+    CHECK(data.get("contracts.txt") == ambiguous);
+}
+
+void conflictingClassesKeepExistingContracts() {
+    TestDirectory data;
+    seedLedger(data);
+    data.put("class.txt", openLesson + "LH002" + openLesson.substr(5));
+    LoadedLists lists;
+    CHECK(FileManager::protectLoadedFiles());
+    ContractService book(lists.students, lists.tutors, lists.classes);
+    std::string error;
+    CHECK(!book.ensureClassContracts(error) && error.find("LH002") != std::string::npos);
+    CHECK(data.get("contracts.txt") == ledger && !book.forClass("LH002"));
+
+    FileManager::setDataDirectory(data.dir.string());
+    const auto existing = ledger + "C|CTC2|CLASS|LH002|01/01/2026|150000|400000|1|\n";
+    data.put("contracts.txt", existing);
+    LoadedLists fresh;
+    CHECK(FileManager::protectLoadedFiles());
+    ContractService complete(fresh.students, fresh.tutors, fresh.classes);
+    CHECK(complete.ensureClassContracts(error) && complete.forClass("LH002"));
+    CHECK(data.get("contracts.txt") == existing);
+}
+
+void invalidGradesDoNotRewriteOldRows() {
+    TestDirectory data;
+    seedLedger(data);
+    auto bad = student;
+    bad.replace(bad.find("|5|"), 3, "|13|");
+    const std::string old = "LH001|SV001|GS001|Toán|T2|01/09/2026|Đang mở|150000|01/09/2026|01/09/2026\n";
+    data.put("student.txt", bad + "\n");
+    data.put("class.txt", old);
+    LoadedLists lists;
+    CHECK(!FileManager::protectLoadedFiles());
+    CHECK(FileManager::storageError().find("student.txt") != std::string::npos);
+    lists.service.synchronize();
+    CHECK(!FileManager::saveAll(lists.students, lists.tutors, lists.classes));
+    CHECK(data.get("class.txt") == old && data.get("student.txt") == bad + "\n");
+
+    FileManager::setDataDirectory(data.dir.string());
+    seedLedger(data);
+    const auto original = data.get("student.txt");
+    LoadedLists fresh;
+    CHECK(FileManager::protectLoadedFiles() && fresh.students.size() == 1 && fresh.classes.size() == 1);
+    fresh.students[0]->setGrade("13");
+    CHECK(!FileManager::saveAll(fresh.students, fresh.tutors, fresh.classes));
+    fresh.students[0]->setGrade("5");
+    fresh.classes[0]->setGrade("13");
+    CHECK(!FileManager::saveAll(fresh.students, fresh.tutors, fresh.classes));
+    CHECK(data.get("student.txt") == original && data.get("class.txt") == openLesson);
+}
 } // namespace
 
 int main() {
@@ -337,7 +661,17 @@ int main() {
         classLockRoundTrip();
         legacyLockedClassStatuses();
         invalidClassMarkers();
+        validateClassHistoryDates();
+#ifdef _WIN32
+        temporaryFileLock();
+        editAnotherFileWhileWaiting();
+#endif
         protectLoadedFilesBetweenSaves();
+        failedProfileLock();
+        protectLedgerBetweenSaves();
+        ambiguousLedgerIsReadOnly();
+        conflictingClassesKeepExistingContracts();
+        invalidGradesDoNotRewriteOldRows();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

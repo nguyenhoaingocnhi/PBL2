@@ -2,9 +2,10 @@
 #define VECTOR_H
 
 #include <cstddef>
+#include <initializer_list>
+#include <memory>
 #include <stdexcept>
 #include <utility>
-#include <initializer_list>
 
 using namespace std;
 
@@ -13,28 +14,19 @@ class Vector {
 public:
     Vector() = default;
 
-    explicit Vector(size_t initialSize, const T& defaultValue = T()) {
-        size_t cap = initialSize == 0 ? 4 : initialSize;
-        data_ = new T[cap];
-        capacity_ = cap;
-        size_ = initialSize;
-        for (size_t i = 0; i < size_; ++i) {
-            data_[i] = defaultValue;
-        }
+    explicit Vector(size_t initialSize, const T& defaultValue = T()) : Vector() {
+        allocate(initialSize);
+        while (size_ < initialSize) constructBack(defaultValue);
     }
 
-    Vector(initializer_list<T> list) {
-        size_t cap = list.size() == 0 ? 4 : list.size() * 2;
-        data_ = new T[cap];
-        capacity_ = cap;
-        size_ = 0;
-        for (const auto& item : list) {
-            data_[size_++] = item;
-        }
+    Vector(initializer_list<T> list) : Vector() {
+        allocate(list.size());
+        for (const auto& item : list) constructBack(item);
     }
 
-    Vector(const Vector& other) {
-        copyFrom(other);
+    Vector(const Vector& other) : Vector() {
+        allocate(other.size_);
+        for (const auto& item : other) constructBack(item);
     }
 
     Vector(Vector&& other) noexcept {
@@ -52,8 +44,7 @@ public:
 
     Vector& operator=(const Vector& other) {
         if (this != &other) {
-            clear();
-            copyFrom(other);
+            *this = Vector(other);
         }
         return *this;
     }
@@ -71,25 +62,12 @@ public:
         return *this;
     }
 
-    void push_back(const T& value) {
-        if (size_ == capacity_) {
-            resize(capacity_ == 0 ? 4 : capacity_ * 2);
-        }
-        data_[size_++] = value;
-    }
+    void push_back(const T& value) { append(value); }
 
-    void push_back(T&& value) {
-        if (size_ == capacity_) {
-            resize(capacity_ == 0 ? 4 : capacity_ * 2);
-        }
-        data_[size_++] = move(value);
-    }
+    void push_back(T&& value) { append(move(value)); }
 
-    void pop_back() {
-        if (empty()) {
-            return;
-        }
-        --size_;
+    void pop_back() noexcept {
+        if (!empty()) std::destroy_at(data_ + --size_);
     }
 
     void erase(size_t index) {
@@ -99,11 +77,11 @@ public:
         for (size_t i = index; i + 1 < size_; ++i) {
             data_[i] = move(data_[i + 1]);
         }
-        --size_;
+        pop_back();
     }
 
     T* erase(T* it) {
-        if (it < begin() || it >= end()) {
+        if (empty() || !it || it < begin() || it >= end()) {
             throw out_of_range("Vector iterator out of range");
         }
         size_t index = it - begin();
@@ -128,39 +106,53 @@ public:
     size_t size() const { return size_; }
     bool empty() const { return size_ == 0; }
 
-    void clear() {
-        delete[] data_;
+    void clear() noexcept {
+        if (!data_) return;
+        std::destroy_n(data_, size_);
+        storage_.deallocate(data_, capacity_);
         data_ = nullptr;
         size_ = 0;
         capacity_ = 0;
     }
 
     T* begin() { return data_; }
-    T* end() { return data_ + size_; }
+    T* end() { return size_ ? data_ + size_ : data_; }
     const T* begin() const { return data_; }
-    const T* end() const { return data_ + size_; }
+    const T* end() const { return size_ ? data_ + size_ : data_; }
 
 private:
-    void resize(size_t newCapacity) {
-        T* newData = new T[newCapacity];
-        for (size_t i = 0; i < size_; ++i) {
-            newData[i] = move(data_[i]);
-        }
-        delete[] data_;
-        data_ = newData;
-        capacity_ = newCapacity;
+    // Chỉ [0, size_) chứa đối tượng đang sống. Phần dung lượng dư là bộ nhớ chưa khởi tạo.
+    using Storage = std::allocator<T>;
+    using Traits = std::allocator_traits<Storage>;
+    Storage storage_;
+
+    void allocate(size_t capacity) {
+        if (!capacity) return;
+        data_ = storage_.allocate(capacity);
+        capacity_ = capacity;
     }
 
-    void copyFrom(const Vector& other) {
-        size_ = other.size_;
-        capacity_ = other.capacity_;
-        data_ = nullptr;
-        if (capacity_ > 0) {
-            data_ = new T[capacity_];
-            for (size_t i = 0; i < size_; ++i) {
-                data_[i] = other.data_[i];
-            }
+    template <typename U>
+    void constructBack(U&& value) {
+        Traits::construct(storage_, data_ + size_, std::forward<U>(value));
+        ++size_;
+    }
+
+    template <typename U>
+    void append(U&& value) {
+        if (size_ < capacity_) {
+            constructBack(std::forward<U>(value));
+            return;
         }
+        if (capacity_ > Traits::max_size(storage_) / 2)
+            throw length_error("Vector capacity exceeded");
+        Vector larger;
+        larger.allocate(capacity_ ? capacity_ * 2 : 4);
+        // value có thể là v[i]. Phải giữ giá trị trước khi chuyển các phần tử sang vùng mới.
+        T saved(std::forward<U>(value));
+        for (auto& item : *this) larger.constructBack(std::move_if_noexcept(item));
+        larger.constructBack(std::move_if_noexcept(saved));
+        *this = move(larger);
     }
 
     T* data_ = nullptr;

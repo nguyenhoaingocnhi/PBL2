@@ -31,6 +31,7 @@ Vector<string> parse(string text);
 bool valid(string value, bool mayBeEmpty = true);
 bool validAvailability(string value, bool mayBeEmpty = true);
 bool validLessonDurations(string schedule, string previous = {});
+bool includesDate(string schedule, const string& date);
 
 Vector<Slot> commonSlots(string left, string right);
 int overlapCount(string left, string right);

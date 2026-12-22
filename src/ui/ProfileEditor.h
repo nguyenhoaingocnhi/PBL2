@@ -379,7 +379,7 @@ bool edit(QWidget* parent, Profile& draft, bool editing, Vector<Profile*>& recor
     left->addRow(label("Địa chỉ *"), address);
     // Cho phép giữ thông tin cũ khi chỉ sửa phần khác của hồ sơ.
     auto checkPhone = [editing, old = phone->text()](QString text) {
-        if (editing && !old.isEmpty() && old == text) return QString();
+        if (editing && old == text && Validator::isValidPhone(old.toStdString())) return QString();
         return phoneError(text);
     };
     auto checkAddress = [editing, old = address->text()](QString text) {
@@ -567,16 +567,22 @@ bool edit(QWidget* parent, Profile& draft, bool editing, Vector<Profile*>& recor
                 ? QString() : "Lịch rảnh có khung giờ sai định dạng hoặc bị trùng.";
         if (invalid(amount, moneyError(amount->text(), tutor ? "Học phí" : "Ngân sách")) ||
             invalid(schedule, scheduleError)) return;
-        if constexpr (!tutor) {
-            const auto minimumWindows = SubjectUtils::minimumAvailabilityWindows(selected);
-            if (!editing && ScheduleUtils::parseWindows(schedule->text().toStdString()).size() <
-                                minimumWindows) {
-                invalid(schedule, QString("Chọn tối thiểu %1 khung rảnh cho %2 môn (2 khung/môn).")
-                    .arg(minimumWindows).arg(minimumWindows / 2));
+        const bool canAcceptClasses = !tutorLocked || !tutorLocked->isChecked();
+        if (!editing) {
+            const auto windows = ScheduleUtils::parseWindows(schedule->text().toStdString());
+            const auto usable = ScheduleUtils::freeSlots(windows, {}).size();
+            if constexpr (!tutor) {
+                const auto minimumWindows = SubjectUtils::minimumAvailabilityWindows(selected);
+                if (usable < minimumWindows) {
+                    invalid(schedule, QString("Chọn tối thiểu %1 khung rảnh cho %2 môn (2 khung/môn, mỗi khung ít nhất 60 phút).")
+                        .arg(minimumWindows).arg(minimumWindows / 2));
+                    return;
+                }
+            } else if (canAcceptClasses && !usable) {
+                invalid(schedule, "Chọn ít nhất một khung rảnh từ 60 phút để nhận lớp.");
                 return;
             }
         }
-        const bool canAcceptClasses = !tutorLocked || !tutorLocked->isChecked();
         if constexpr (tutor) {
             if (canAcceptClasses &&
                 (invalid(amount, amount->text().toLongLong() > 0 ? QString() : "Học phí phải lớn hơn 0 để nhận lớp.") ||

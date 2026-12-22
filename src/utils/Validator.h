@@ -35,6 +35,11 @@ inline int dateNumber(string s) {
     return stoi(s.substr(6, 4)) * 10000 + stoi(s.substr(3, 2)) * 100 + stoi(s.substr(0, 2));
 }
 
+inline bool validClassDates(const string& createdAt, const string& updatedAt) {
+    const int created = dateNumber(createdAt);
+    return created > 0 && dateNumber(updatedAt) >= created;
+}
+
 inline int localToday() {
     auto now = time(nullptr);
     auto* day = localtime(&now);

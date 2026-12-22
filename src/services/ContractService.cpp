@@ -1,13 +1,12 @@
 #include "ContractService.h"
 
+#include "ClassService.h"
 #include "FileManager.h"
 #include "TextUtils.h"
 #include "Trash.h"
 #include "Validator.h"
 
 #include <ctime>
-#include <filesystem>
-#include <fstream>
 #include <limits>
 #include <map>
 #include <set>
@@ -142,40 +141,10 @@ bool syncClassStatus(ContractRecord& contract, bool open) {
     return true;
 }
 
-bool readLedgerText(string& text, string& error) {
-    text.clear();
-    filesystem::path path(FileManager::dataPath("contracts.txt"));
-    error_code fileError;
-    if (!filesystem::exists(path, fileError)) {
-        if (fileError) {
-            error = "Không thể đọc contracts.txt.";
-            return false;
-        }
-        return true;
-    }
-
-    ifstream input(path, ios::binary);
-    if (!input) {
-        error = "Không thể đọc contracts.txt.";
-        return false;
-    }
-
-    char block[8192];
-    while (input) {
-        input.read(block, sizeof(block));
-        text.append(block, static_cast<size_t>(input.gcount()));
-    }
-    if (input.bad() || !input.eof()) {
-        error = "contracts.txt: lỗi đọc file.";
-        return false;
-    }
-    return true;
-}
-
 bool readRecords(Vector<ContractRecord>& contracts, Vector<ContractRecord>& deleted,
                  Vector<PaymentRecord>& payments, string& error, string* source = nullptr) {
     string text;
-    if (!readLedgerText(text, error)) return false;
+    if (!FileManager::readContractFile(text, error)) return false;
     istringstream input(text);
     if (source) *source = move(text);
     set<string> contractIds;
@@ -314,7 +283,10 @@ bool ContractService::reload(string& error) {
     auto lockedRate = [&](const string& classId) -> optional<int64_t> {
         if (!lockedRates) {
             lockedRates.emplace();
-            for (auto& lesson : FileManager::lockedClasses()) {
+            auto locked = FileManager::lockedClasses();
+            const auto broken = ClassService(students_, tutors_, classes_).brokenLockedClassIds(locked);
+            for (auto& lesson : locked) {
+                if (broken.count(lesson.getClassID())) continue;
                 lockedRates->emplace(lesson.getClassID(), TextUtils::toLongLong(lesson.getRatePerHour(), -1));
             }
         }
@@ -574,19 +546,15 @@ const ContractRecord* ContractService::forClass(const string& classId, bool incl
     return nullptr;
 }
 
-// Dữ liệu cũ cấp số hợp đồng độc lập. Đổi trên bản sao để có thể hoàn tác cả sổ thu.
-bool ContractService::alignClassContractIds(bool& changed, string& error) {
-    changed = false;
-    if (!loadOk_) {
-        error = "Không đọc được dữ liệu hợp đồng. Hãy kiểm tra contracts.txt.";
-        return false;
-    }
-    map<string, string> renames;
+// Kiểm tra cả hợp đồng lưu trữ. Cùng một quy tắc cho đồng bộ, thu tiền và sửa sổ.
+static bool planClassContractIds(const Vector<ContractRecord>& active,
+                                 const Vector<ContractRecord>& archived,
+                                 map<string, string>& renames, string& error) {
     set<string> targets;
-    for (auto* records : {&contracts_, &deletedContracts_}) {
-        for (auto& record : *records) {
+    for (const auto* records : {&active, &archived}) {
+        for (const auto& record : *records) {
             if (record.type != "CLASS") continue;
-            const string target = classContractId(record.referenceId);
+            const string target = ContractService::classContractId(record.referenceId);
             if (target.empty()) {
                 error = "Mã lớp không hợp lệ trong hợp đồng " + record.id + ".";
                 return false;
@@ -596,13 +564,37 @@ bool ContractService::alignClassContractIds(bool& changed, string& error) {
                         " sau khi đồng bộ. Hãy kiểm tra cả hợp đồng đã lưu trữ.";
                 return false;
             }
-            if (record.id != target) {
-                renames.emplace(record.id, target);
-                record.id = target;
-            }
+            if (record.id != target) renames.emplace(record.id, target);
         }
     }
+    return true;
+}
+
+string ContractService::writeBlockReason() const {
+    string error;
+    if (!checkCurrent(error)) return error;
+    map<string, string> renames;
+    if (!planClassContractIds(contracts_, deletedContracts_, renames, error)) return error;
+    if (!renames.empty()) return "Cần đồng bộ mã hợp đồng lớp trước khi ghi sổ.";
+    return {};
+}
+
+// Dữ liệu cũ cấp số hợp đồng độc lập. Đổi trên bản sao để có thể hoàn tác cả sổ thu.
+bool ContractService::alignClassContractIds(bool& changed, string& error) {
+    changed = false;
+    if (!loadOk_) {
+        error = "Không đọc được dữ liệu hợp đồng. Hãy kiểm tra contracts.txt.";
+        return false;
+    }
+    map<string, string> renames;
+    if (!planClassContractIds(contracts_, deletedContracts_, renames, error)) return false;
     if (renames.empty()) return true;
+    for (auto* records : {&contracts_, &deletedContracts_}) {
+        for (auto& record : *records) {
+            auto it = renames.find(record.id);
+            if (it != renames.end()) record.id = it->second;
+        }
+    }
     // Tra đúng một lần theo mã ban đầu, kể cả khi hai hợp đồng đổi chỗ cho nhau.
     for (auto& payment : payments_) {
         auto it = renames.find(payment.contractId);
@@ -667,10 +659,27 @@ bool ContractService::ensureClassContracts(string& error) {
         error = "Không thể đọc đầy đủ dữ liệu lớp để đồng bộ hợp đồng.";
         return false;
     }
+    ClassService service(students_, tutors_, classes_);
+    const auto broken = service.brokenLockedClassIds(locked);
+    if (!broken.empty()) {
+        error = "Lớp đã khóa " + *broken.begin() + " thiếu hồ sơ học sinh hoặc gia sư. Hãy khôi phục hồ sơ trước khi đồng bộ.";
+        return false;
+    }
+    optional<map<string, string>> conflicts;
     for (auto* lesson : classes_) {
         const string id = lesson->getClassID();
         const auto* saved = draft.forClass(id);
         if (saved && saved->active) continue;
+        // Giữ hợp đồng cũ để đối chiếu. Chỉ chặn tự lập mới cho lớp đang xung đột.
+        if (!draft.forClass(id, true)) {
+            if (!conflicts)
+                conflicts = service.blockingClassWarnings();
+            const auto issue = conflicts->find(id);
+            if (issue != conflicts->end()) {
+                error = "Chưa thể lập hợp đồng cho lớp " + id + ". " + issue->second;
+                return false;
+            }
+        }
         if (!draft.attachClassContract(id, error)) return false;
         changed = true;
     }
@@ -762,7 +771,11 @@ bool ContractService::checkCurrent(string& error) const {
     }
     // Một lần tạo, khóa hoặc mở khóa lớp có thể đã ghi hợp đồng qua ClassService.
     string current;
-    if (!readLedgerText(current, error)) return false;
+    if (!FileManager::readContractFile(current, error)) return false;
+    if (!FileManager::storageError().empty()) {
+        error = FileManager::storageError();
+        return false;
+    }
     if (current != loadedContent_) {
         error = "Dữ liệu hợp đồng đã thay đổi. Hãy tải lại danh sách trước khi ghi.";
         return false;
@@ -771,7 +784,8 @@ bool ContractService::checkCurrent(string& error) const {
 }
 
 bool ContractService::persist(string& error) {
-    if (!checkCurrent(error)) return false;
+    error = writeBlockReason();
+    if (!error.empty()) return false;
     for (const auto& contract : contracts_) {
         if (contract.active && !referenceExists(contract)) {
             error = "Hồ sơ hoặc lớp đã thay đổi. Hãy tải lại danh sách hợp đồng trước khi ghi.";

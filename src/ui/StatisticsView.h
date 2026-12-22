@@ -29,4 +29,5 @@ private:
     Bars *studentSubjects_, *tutorSubjects_;
     Plot *grades_, *starts_, *revenue_;
     QLabel* period_;
+    QLabel* ledgerNotice_;
 };
