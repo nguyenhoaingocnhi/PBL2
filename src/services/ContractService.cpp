@@ -294,6 +294,9 @@ bool ContractService::reload(string& error) {
         if (it == lockedRates->end()) return nullopt;
         return it->second;
     };
+    // Kể cả phiếu đã hủy cũng là lịch sử thu tiền. Đối chiếu trước khi đổi mã hợp đồng cũ.
+    set<string> withReceipts;
+    for (const auto& payment : payments) withReceipts.insert(payment.contractId);
     bool needsClassSync = false;
     for (auto& contract : contracts) {
         if (contract.type == "CLASS") {
@@ -309,6 +312,11 @@ bool ContractService::reload(string& error) {
             // Đồng bộ ngay để danh sách và thống kê dùng cùng trạng thái. Chỉ ghi khi
             // toàn bộ liên kết đã hợp lệ và dữ liệu gốc vẫn chưa bị thay đổi.
             if (rate && syncClassStatus(contract, lesson != nullptr)) needsClassSync = true;
+            const auto fee = classServiceFee(contract.hourlyRate);
+            if (rate && !withReceipts.count(contract.id) && contract.commission != fee) {
+                contract.commission = fee;
+                needsClassSync = true;
+            }
             if (!lesson && rate) continue;
         }
         if (referenceExists(contract)) continue;
@@ -494,7 +502,7 @@ bool ContractService::validRecord(ContractRecord& record, string replacing, stri
         return false;
     }
 
-    // Giữ nguyên ngày của dữ liệu cũ khi quản trị viên chỉ sửa phí hoặc ghi chú.
+    // Giữ nguyên ngày của dữ liệu cũ khi quản trị viên chỉ sửa ghi chú.
     bool dateChanged = !old || old->issuedDate != record.issuedDate;
     int issued = Validator::dateNumber(record.issuedDate);
     if (dateChanged && issued > Validator::localToday()) {
@@ -512,6 +520,12 @@ bool ContractService::validRecord(ContractRecord& record, string replacing, stri
             error = "Học phí theo giờ phải khớp với học phí của lớp.";
             return false;
         }
+        if (old && record.commission != old->commission) {
+            error = "Phí dịch vụ của hợp đồng lớp là cố định, không thể chỉnh sửa.";
+            return false;
+        }
+        // Hợp đồng tạo mới hoặc lấy lại từ thùng rác đều chưa từng có phiếu thu.
+        if (!old) record.commission = classServiceFee(record.hourlyRate);
         for (auto& contract : contracts_) {
             if (contract.id != replacing && contract.type == "CLASS" &&
                 contract.referenceId == record.referenceId) {
@@ -639,8 +653,6 @@ ContractRecord* ContractService::attachClassContract(const string& classId, stri
         record.referenceId = classId;
         record.issuedDate = lesson->getCreatedAt();
         record.hourlyRate = TextUtils::toLongLong(lesson->getRatePerHour(), -1);
-        // Phí kết nối do quản trị viên nhập, độc lập với học phí theo giờ.
-        record.commission = 0;
     }
     syncClassStatus(record, lockedClass == nullptr);
     if (!validRecord(record, "", error, fromTrash, lockedClass)) return nullptr;

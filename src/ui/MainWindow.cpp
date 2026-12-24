@@ -391,6 +391,11 @@ QString hourlyLabel(string amount, bool budget = false) {
     return QLocale(QLocale::Vietnamese).toString(qlonglong(value)) + " đ/giờ";
 }
 
+QString classServiceFeeLabel(const string& hourlyRate) {
+    const auto fee = ContractService::classServiceFee(TextUtils::toLongLong(hourlyRate));
+    return QLocale(QLocale::Vietnamese).toString(qlonglong(fee)) + " đ";
+}
+
 QString scheduleSummary(string value) {
     return value.empty() ? QString("Chưa xếp lịch") : ScheduleEditor::summary(QString::fromStdString(value));
 }
@@ -2139,6 +2144,7 @@ QWidget* MainWindow::createMatchingPage() {
     identity->addWidget(candidateId);
     identity->addStretch();
     btnAcceptCandidate = blueButton("Chọn gia sư và tạo lớp", matchDetails);
+    btnAcceptCandidate->setObjectName("acceptCandidate");
     setLucide(btnAcceptCandidate, "handshake", Qt::white, 18);
     connect(btnAcceptCandidate, &QPushButton::clicked, this, &MainWindow::acceptCandidateMatch);
     btnAcceptCandidate->setEnabled(false);
@@ -2171,6 +2177,8 @@ QWidget* MainWindow::createMatchingPage() {
     experience->addWidget(candidateFee);
     experience->addStretch();
     profile->addLayout(experience);
+    profileLine(candidateServiceFee, BLUE, true);
+    candidateServiceFee->setObjectName("candidateServiceFee");
     profileLine(candidateArea, TEXT_SUBTLE, false);
     profileLine(candidateSchedule, "#087766", true);
     scores->addLayout(profile, 5);
@@ -2364,8 +2372,9 @@ void MainWindow::selectMatchingCandidate(int row) {
         QString areas = areaNames(currentMatchedTutor->getTeachingAreas()).join(", ");
         candidateArea->setText("Khu vực dạy · " + (areas.isEmpty() ? QString("Chưa chọn") : areas));
     }
-    if (candidateFee) candidateFee->setText(
-        hourlyLabel(currentMatchedTutor->getRatePerHour()));
+    const auto rate = currentMatchedTutor->getRatePerHour();
+    candidateFee->setText(hourlyLabel(rate));
+    candidateServiceFee->setText("Phí dịch vụ " + classServiceFeeLabel(rate));
     if (candidateSchedule) {
         candidateSchedule->setText("Giờ chung · " + (candidate.freeSchedule.empty()
             ? QString("Không có") : scheduleSummary(candidate.freeSchedule)));
@@ -2548,8 +2557,9 @@ void MainWindow::acceptCandidateMatch() {
     }
     refreshAll();
     focusNewRecord(4, classTable, toQ(draft.classID));
-    UiFeedback::notify(this, QString("Đã tạo lớp %1 và hợp đồng. Bạn có thể chỉnh phí dịch vụ trong hợp đồng.")
-                                 .arg(toQ(draft.classID)));
+    UiFeedback::notify(this, QString("Đã tạo lớp %1 và hợp đồng %2. Phí dịch vụ %3.")
+                                 .arg(toQ(draft.classID), toQ(ContractService::classContractId(draft.classID)),
+                                      classServiceFeeLabel(draft.ratePerHour)));
 }
 
 QWidget* MainWindow::createClassPage() {
@@ -3225,7 +3235,10 @@ bool MainWindow::editClassDetails(TutoringClass& candidate, Vector<string> freeS
     form->addRow("Nơi học", address);
     form->addRow("Học phí", label(hourlyLabel(candidate.getRatePerHour()), 13, true, BLUE));
     if (creating) {
-        auto* note = label("Hợp đồng được tạo cùng lớp. Phí dịch vụ ban đầu là 0 đ và có thể chỉnh trong mục Hợp đồng.",
+        auto* fee = label(classServiceFeeLabel(candidate.getRatePerHour()), 13, true, BLUE);
+        fee->setObjectName("classServiceFee");
+        form->addRow("Phí dịch vụ", fee);
+        auto* note = label("Hợp đồng được tạo cùng lớp. Phí dịch vụ cố định bằng tiền dạy 2 giờ.",
                            12, false, TEXT_SUBTLE);
         note->setWordWrap(true);
         form->addRow("Hợp đồng", note);

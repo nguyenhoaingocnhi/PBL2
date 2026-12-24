@@ -541,7 +541,9 @@ class Audit:
         links = {"STUDENT": ("CTS", STUDENT_ID, students), "TUTOR": ("CTT", TUTOR_ID, tutors),
                  "CLASS": ("CTC", CLASS_ID, all_classes)}
         linked_classes, issued, commissions = {}, {}, {}
-        class_numbers, archived_fees = {}, {}
+        class_numbers, archived_classes, updated_fees = {}, set(), {}
+        # Một phiếu đã hủy vẫn là lịch sử thu, nên hợp đồng giữ nguyên phí cũ.
+        payment_history = {row[1] for key, row in ledger.items() if key.startswith("PAY")}
         in_force = set()
         paid = Counter()
         # Kiểm tra cả lớp chưa có hợp đồng vì ứng dụng sẽ cấp mã khi đồng bộ.
@@ -589,12 +591,16 @@ class Audit:
                     cls = all_classes[ref]
                     if not cls[2] or rate != number(cls[7]):
                         self.problem(key, f"Lớp {ref} thiếu gia sư hoặc học phí không khớp")
+                    if self.demo and commission != 2 * rate:
+                        self.problem(key, "Phí dịch vụ mẫu phải bằng hai lần học phí theo giờ")
+                    if commission != 2 * rate and key not in payment_history:
+                        updated_fees[key] = 2 * rate
                     if issued_on < parse_date(cls[8]):
                         self.problem(key, f"Ngày lập trước ngày tạo lớp {ref}",
                                      warning=not self.demo and key not in deleted)
                 if key in deleted:
                     if kind == "CLASS":
-                        archived_fees[ref] = commission
+                        archived_classes.add(ref)
                         if ref in all_classes and issued_on > self.today:
                             self.problem(key, "Không thể khôi phục hợp đồng lớp có ngày lập ở tương lai")
                     continue
@@ -621,7 +627,7 @@ class Audit:
                 self.problem(key, str(e))
         missing = classes.keys() - linked_classes.keys()
         missing_locked = locked_classes.keys() - linked_classes.keys()
-        to_create = (missing | missing_locked) - archived_fees.keys()
+        to_create = (missing | missing_locked) - archived_classes
         for ref in sorted(to_create):
             if ref in self.conflicting_classes:
                 self.problem(ref, "Chưa thể lập hợp đồng mới vì lớp đang xung đột")
@@ -679,7 +685,7 @@ class Audit:
             print("Chưa thể xác nhận doanh thu và công nợ sau đối chiếu. Hãy kiểm tra các lỗi bên dưới.")
             return
         stored_active = {key for key in issued if ledger[key][6] == "1"}
-        if stored_active != in_force:
+        if stored_active != in_force or updated_fees or missing or missing_locked:
             before = sum(commissions[k] - paid[k] for k in stored_active)
             print(f"Trên tệp · Có hiệu lực {len(stored_active)} · Đã hủy {len(issued) - len(stored_active)} · "
                   f"còn phải thu {before} đ")
@@ -687,9 +693,12 @@ class Audit:
                 print(f"Khi mở dữ liệu · Tự hủy {len(canceled)} hợp đồng của các lớp đã khóa")
             if restored := in_force - stored_active:
                 print(f"Khi mở dữ liệu · Tự khôi phục {len(restored)} hợp đồng của các lớp đang mở")
-        # Lớp thiếu hợp đồng được cấp hợp đồng phí 0 hoặc lấy lại bản cũ chưa có phiếu thu.
+            if updated_fees:
+                print(f"Khi mở dữ liệu · Tính lại phí dịch vụ cho {len(updated_fees)} hợp đồng lớp chưa từng thu tiền")
+        # Lớp đã khóa có phí nhưng không có công nợ. Hợp đồng khôi phục chưa từng có phiếu thu.
+        commissions.update(updated_fees)
         due = sum(commissions[k] - paid[k] for k in in_force)
-        due += sum(archived_fees.get(ref, 0) for ref in missing)
+        due += sum(2 * number(classes[ref][7]) for ref in missing)
         if due > 2**63 - 1:
             self.problem("contracts.txt", "Tổng công nợ vượt giới hạn hiển thị của ứng dụng", warning=True)
         active = len(in_force) + len(missing)

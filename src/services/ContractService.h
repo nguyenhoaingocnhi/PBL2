@@ -41,6 +41,11 @@ public:
     // Tối đa 18 chữ số theo định dạng của contracts.txt.
     static constexpr int64_t maxAmount = 999999999999999999LL;
 
+    // Đơn giá của lớp được chốt lúc ghép và có tối đa 12 chữ số.
+    static constexpr int64_t classServiceFee(int64_t hourlyRate) {
+        return hourlyRate * 2;
+    }
+
     ContractService(Vector<Student*>& students, Vector<Tutor*>& tutors, Vector<TutoringClass*>& classes);
 
     bool reload(string& error);
@@ -107,5 +112,5 @@ private:
     Vector<PaymentRecord> payments_;
     string loadedContent_;
     bool loadOk_ = false;
-    bool needsClassSync_ = false; // Trạng thái hợp đồng trên đĩa chưa khớp với lớp.
+    bool needsClassSync_ = false; // Cần lưu trạng thái hoặc phí đã đồng bộ với lớp.
 };

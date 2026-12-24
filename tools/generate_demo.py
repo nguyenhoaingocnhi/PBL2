@@ -279,13 +279,14 @@ def generate():
                          day(start), "Đang mở", tutor.rate, day(created), day(updated), grade, "", "")
             classes.append(lesson if is_open else "LOCKED|" + lesson)
             contract = f"CTC{int(cid[2:])}"
+            commission = tutor.rate * 2
             if not state:
-                # Lớp chưa đặt phí vẫn có hợp đồng ngay từ ngày tạo lớp.
-                issued, commission, note = created, 0, ""
+                issued, note = created, ""
             else:
-                commission = rng.choice((300000, 400000, 450000, 500000, 550000, 600000))
+                # Giữ lượt bốc thăm cũ để lịch lớp và hồ sơ mẫu không thay đổi.
+                rng.randrange(6)
                 if state == "cancel":
-                    note = rng.choice(("Miễn phí kết nối", "Hủy phí lớp học thử", "Miễn phí theo chương trình hỗ trợ"))
+                    note = rng.choice(("Dừng lớp theo yêu cầu", "Kết thúc lớp học thử", "Kết thúc chương trình hỗ trợ"))
                 else:
                     note = "Đăng ký lớp hè" if month in (6, 7, 8) else ""
             # Phiếu thu trước khi khóa lớp vẫn thuộc doanh thu và giữ nguyên mã hợp đồng.

@@ -14,6 +14,7 @@
 #include <QTimer>
 #include <cstdlib>
 #include <iostream>
+#include <optional>
 
 namespace {
 void check(bool ok, const char* description) {
@@ -100,6 +101,11 @@ int main(int argc, char** argv) {
     auto amount = [](qint64 x) { return QLocale(QLocale::Vietnamese).toString(x) + " đ"; };
     check(page.ledgerAvailable() && page.ledgerNotice().isEmpty(), "ledger should be writable");
     check(table->rowCount() == 3 && count->text() == "3", "all contract types in both views");
+    for (int row = 0; row < table->rowCount(); ++row) {
+        const auto labels = table->cellWidget(row, 0)->findChildren<QLabel*>();
+        check(labels.size() == 1 && labels.first()->text() == table->item(row, 0)->data(Qt::UserRole).toString(),
+              "contract column shows only the contract ID");
+    }
     check(page.activeContractCount() == 2 && page.totalPaid() == 260000, "active and paid totals");
     check(control<QLabel>(&page, "contractCollected")->text() == amount(260000) &&
           monthly->text() == amount(260000), "monthly revenue includes individual receipts");
@@ -114,7 +120,10 @@ int main(int argc, char** argv) {
           !studentText.contains("Mã lớp") && !studentText.contains("Gia Bảo"), "student agreement");
     check(tutorText.contains("Gia Bảo") && !tutorText.contains("mở khóa lớp") &&
           !tutorText.contains("Minh Anh"), "cancelled tutor agreement");
-    check(details(table, "CTC1", true).contains("LH001"), "class agreement");
+    const auto classText = details(table, "CTC1", true);
+    check(classText.contains(today.toString("dd/MM/yyyy")), "issue date remains in contract details");
+    check(classText.contains("LH001") && classText.contains(amount(400000)) && !classText.contains("2 ×"),
+          "existing class fee is shown without a misleading calculation");
 
     QTimer::singleShot(0, [] {
         auto* modal = QApplication::activeModalWidget();
@@ -228,5 +237,48 @@ int main(int argc, char** argv) {
     });
     control<QPushButton>(actions(table, "CTC1"), "contractPay")->click();
     check(!page.ledgerAvailable() && table->rowCount() == 0 && monthly->text() == "—", "stale payment");
+
+    // Bộ lọc phí 0 chỉ cần khi còn dữ liệu cũ tương ứng.
+    writeLedger("C|CTS1|STUDENT|SV001|01/01/2026|0|0|1|\n");
+    refresh->click();
+    auto* paymentFilter = control<QComboBox>(&page, "contractPaymentFilter");
+    paymentFilter->setCurrentIndex(paymentFilter->findText("Phí 0 đ"));
+    check(paymentFilter->currentIndex() > 0 &&
+          !control<QPushButton>(actions(table, "CTS1"), "contractPay")->isEnabled(), "legacy zero fee");
+
+    // Dùng cùng cách lập hợp đồng với luồng tạo lớp, chưa nhập hoặc sửa phí.
+    writeLedger({});
+    ContractService fresh(students, tutors, classes);
+    std::optional<std::string> content;
+    check(fresh.prepareClassContract("LH001", false, content, error) && content, "create class contract");
+    writeLedger(QString::fromStdString(*content));
+    refresh->click();
+    check(paymentFilter->currentIndex() == 0 && paymentFilter->findText("Phí 0 đ") < 0, "class fee filter");
+    const auto feeText = amount(300000) + " (2 × " + amount(150000) + ")";
+    check(table->rowCount() == 1 && table->cellWidget(0, 3)->findChild<QLabel*>()->text() == amount(300000)
+          && control<QLabel>(&page, "contractOutstanding")->text() == amount(300000)
+          && details(table, "CTC1", false).contains(feeText), "fixed fee on list, details and PDF");
+    auto* pay = control<QPushButton>(actions(table, "CTC1"), "contractPay");
+    check(pay->isEnabled(), "payment available immediately");
+    QTimer::singleShot(0, [] {
+        auto* modal = QApplication::activeModalWidget();
+        check(modal && control<QLineEdit>(modal, "paymentAmount")->text() == "300000", "full payment preset");
+        control<QPushButton>(modal, "savePayment")->click();
+    });
+    pay->click();
+    check(page.totalPaid() == 300000 && !control<QPushButton>(actions(table, "CTC1"), "contractPay")->isEnabled(),
+          "full fixed fee collected");
+    QTimer::singleShot(0, [&] {
+        auto* modal = QApplication::activeModalWidget();
+        check(modal && control<QLabel>(modal, "contractCommission")->text() == feeText &&
+              !modal->findChild<QLineEdit*>("contractCommission") && !modal->findChild<QComboBox*>("contractFees"),
+              "class fee is read-only");
+        control<QLineEdit>(modal, "contractNotes")->setText("Đã đối chiếu");
+        control<QPushButton>(modal, "saveContract")->click();
+    });
+    control<QPushButton>(actions(table, "CTC1"), "contractEdit")->click();
+    refresh->click();
+    const auto edited = details(table, "CTC1", true);
+    check(edited.contains(feeText) && edited.contains("Đã đối chiếu"), "notes editable with fixed class fee");
     FileManager::setDataDirectory("");
 }

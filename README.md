@@ -23,7 +23,7 @@ Bản ZIP chứa mã nguồn, công cụ, tài nguyên và dữ liệu mô phỏ
 1. Mở `TutorFlow/run_app.bat` trong bản đã giải nén trên Windows và đăng nhập. Gói trình diễn dùng tài khoản riêng `admin` với mật khẩu `PBL2demo`. Bản làm việc trên máy dùng tài khoản quản trị hiện tại.
 2. Bấm vào ô hoặc dòng **Ghi nhớ tài khoản** để điền sẵn tên đăng nhập sau khi đăng nhập thành công. Bỏ chọn để xóa tên đã lưu. Mật khẩu luôn phải nhập lại.
 3. Từ **Tổng quan**, mở **Tìm gia sư**, chọn học sinh và môn, so sánh giờ trống và điểm. Chọn gia sư rồi tạo lớp từ giờ rảnh chung.
-4. Quay lại **Tổng quan**, mở hợp đồng từ dòng lớp vừa tạo. Đóng cửa sổ chi tiết, đặt phí dịch vụ rồi ghi nhận một khoản thu. Đối chiếu doanh thu ở **Thống kê**.
+4. Quay lại **Tổng quan**, mở hợp đồng từ dòng lớp vừa tạo. Kiểm tra phí dịch vụ đã tính sẵn, đóng cửa sổ chi tiết rồi ghi nhận một khoản thu. Đối chiếu doanh thu ở **Thống kê**.
 
 Mỗi thư mục dữ liệu chỉ mở được một phiên TutorFlow. Để đổi mật khẩu, chọn **Đổi mật khẩu** ở thanh bên. Nếu muốn trình bày lại từ đầu, giải nén bản ZIP vào một thư mục mới. Tài khoản của từng bản nằm trong tệp quản trị riêng.
 
@@ -155,11 +155,13 @@ Tổng điểm trừ 1 điểm cho mỗi học sinh gia sư đang dạy. Hồ s�
 
 ## Hợp đồng và thanh toán
 
-Mỗi lớp có một hợp đồng. Số hợp đồng trùng với phần số của mã lớp, chẳng hạn **LH001** đi với **CTC1** và **LH094** đi với **CTC94**. Hợp đồng lấy ngày tạo lớp và học phí theo giờ lúc ghép. **Phí dịch vụ** là khoản trung tâm thu riêng.
+Mỗi lớp có một hợp đồng. Số hợp đồng trùng với phần số của mã lớp, chẳng hạn **LH001** đi với **CTC1** và **LH094** đi với **CTC94**. Hợp đồng lấy ngày tạo lớp và học phí theo giờ lúc ghép.
+
+**Phí dịch vụ của mỗi lớp = học phí một giờ × 2**. Khi chọn gia sư và xác nhận tạo lớp, bạn sẽ thấy số tiền trung tâm thu cho hợp đồng đó. TutorFlow lưu phí cùng lớp và hợp đồng. Phí này cố định kể cả khi đổi lịch, bổ sung môn hoặc gia sư đổi đơn giá trên hồ sơ.
 
 Trong **Hợp đồng**, bấm biểu tượng **mắt** hoặc nhấp đúp vào dòng hợp đồng để xem chi tiết và lịch sử thu tiền. Dùng **ổ khóa** để [khóa hoặc mở khóa lớp](#khóa-và-mở-khóa-lớp) gắn với hợp đồng. Nếu đang lọc **Có hiệu lực**, hãy chuyển sang **Đã hủy** hoặc **Tất cả** để tìm lại hợp đồng sau khi khóa lớp.
 
-1. Hợp đồng mới có phí 0 đồng, thuộc nhóm **Chưa đặt phí**. Bấm **bút chì** để đặt phí hoặc sửa ghi chú khi hợp đồng còn hiệu lực. Phí mới phải ít nhất bằng số tiền đã thu hợp lệ. Ngày lập phải từ ngày tạo lớp đến hôm nay và không được sau ngày thu trên phiếu hợp lệ đầu tiên.
+1. Hợp đồng lớp mới hiển thị ngay số tiền **Chưa thu**. Bấm **bút chì** để sửa ghi chú hoặc ngày lập khi hợp đồng còn hiệu lực. Phí dịch vụ chỉ được xem. Ngày lập phải từ ngày tạo lớp đến hôm nay và không được sau ngày thu trên phiếu hợp lệ đầu tiên.
 2. Bấm **ví** để thu một phần hoặc thu đủ phần còn lại. Chọn ngày thu từ ngày lập hợp đồng đến hôm nay. Có thể chọn phương thức và nhập ghi chú.
 3. Tìm theo mã hợp đồng, mã lớp, mã hoặc tên học sinh và gia sư. Lọc theo hiệu lực hoặc tình trạng thanh toán. Với phí dương, ba mức là **Chưa thu**, **Thu một phần** và **Đã thu đủ**. Phí 0 đồng được lọc riêng.
 4. Nếu ghi nhầm, mở **Chi tiết hợp đồng**, bấm **Hủy phiếu thu**, chọn phiếu, nhập lý do và xác nhận. Phiếu vẫn giữ mã, ngày, số tiền và ghi chú gốc. Chi tiết hợp đồng và bản PDF hiển thị thêm ngày và lý do hủy. Mỗi phiếu chỉ hủy được một lần.
@@ -190,7 +192,7 @@ Chỉ số **Tỷ lệ ghép đủ môn** tính trên số học sinh chưa khó
 
 Bộ mẫu mô phỏng năm 2026, tính đến 17/12. Mỗi khối từ 1 đến 12 có 8 học sinh. Mỗi môn trong 6 môn có 18 học sinh đăng ký và 6 gia sư. 48 lớp đang mở bắt đầu từ tháng 6 đến tháng 12.
 
-Mỗi lớp trong bộ mẫu có một hợp đồng. Có 24 hợp đồng với phí dịch vụ 0 đồng. Bộ dữ liệu có **24 khoản thu**. Tổng phí dịch vụ đã thu là **7.750.000 đồng**, còn phải thu **6.150.000 đồng** từ các hợp đồng có hiệu lực. Tháng 12/2026 có hai khoản thu tổng cộng **600.000 đồng**. Phí dịch vụ của trung tâm được theo dõi riêng với học phí mỗi giờ của gia sư. Các biểu đồ 12 tháng thay đổi theo ngày trên máy.
+Mỗi lớp trong bộ mẫu có một hợp đồng. Trong 48 hợp đồng có hiệu lực, 32 hợp đồng chưa thu, 8 hợp đồng đã thu một phần và 8 hợp đồng đã thu đủ. Bộ dữ liệu có **24 khoản thu**. Tổng phí dịch vụ đã thu là **6.040.000 đồng**, còn phải thu **12.500.000 đồng** từ các hợp đồng có hiệu lực. Tháng 12/2026 có hai khoản thu tổng cộng **500.000 đồng**. Các biểu đồ 12 tháng thay đổi theo ngày trên máy.
 
 Hồ sơ và thông tin liên hệ được mô phỏng để trình diễn. Lớp đã khóa giữ khối cũ cho đến khi mở khóa thành công. Ví dụ, `SV001` từng học Tiếng Anh khối 11 ở lớp `LH003`, hiện học khối 12 và cần ghép Ngữ văn.
 
@@ -203,7 +205,7 @@ Với bộ dữ liệu mô phỏng, chọn học sinh `SV001` Đặng Hoàng Ph�
 1. [FileManager::loadStudents](src/repositories/FileManager.cpp) đọc sáu cột đầu vào `PersonInfo`, rồi đọc khối, môn và lịch vào `StudentProfile`. [Student](src/entities/Student.h) kế thừa [Person](src/entities/Person.h). Gọi `toString()` qua tham chiếu `Person&` sẽ dùng cách ghi của học sinh hoặc gia sư tùy đối tượng thực tế. Có thể chạy ví dụ này trong `testEntityRows` ở [bộ kiểm thử](tests/backend_test.cpp).
 2. Khi quản trị viên chọn Ngữ văn, [MatchingService](src/services/MatchingService.cpp) kiểm tra gia sư có dạy môn và khối đó, có lịch phù hợp và đáp ứng ngân sách hay không. Chỉ gia sư đủ điều kiện mới được chấm điểm.
 3. Khi tạo lớp, [ClassService::create](src/services/ClassService.cpp) kiểm tra lại lịch trước khi lưu. Nếu đây là lớp mới đầu tiên thì `LH097` lưu mã `SV001` và `GS010`. Hàm `synchronize()` tính lại các môn còn thiếu từ những lớp đang mở. Học sinh chuyển sang **Đã ghép đủ**. Số học sinh đã ghép đủ tăng từ 48 lên 49.
-4. [ContractService](src/services/ContractService.cpp) lập hợp đồng `CTC97` cho lớp `LH097`. Thử đặt phí dịch vụ 300.000 đồng rồi ghi nhận 100.000 đồng. Phần còn phải thu là 200.000 đồng. Bấm **ổ khóa** trên dòng `CTC97` để khóa `LH097`. Trung tâm dừng thu và giữ 100.000 đồng trong doanh thu. Khi mở khóa thành công, công nợ trở lại 200.000 đồng.
+4. [ContractService](src/services/ContractService.cpp) lập hợp đồng `CTC97` cho lớp `LH097` với phí dịch vụ **170.000 × 2 = 340.000 đồng**. Ghi nhận 100.000 đồng thì còn phải thu 240.000 đồng. Bấm **ổ khóa** trên dòng `CTC97` để khóa `LH097`. Trung tâm dừng thu và giữ 100.000 đồng trong doanh thu. Khi mở khóa thành công, công nợ trở lại 240.000 đồng.
 
 **Liên hệ với cơ sở dữ liệu.** Một học sinh hoặc gia sư có thể tham gia nhiều lớp. Mỗi lớp lưu mã học sinh và mã gia sư. Hợp đồng lưu mã lớp, từng phiếu thu lưu mã hợp đồng. Các mã này giúp tra cứu đúng lịch sử ngay cả khi tên người trùng nhau. Vì dữ liệu nằm trong tệp TXT, chương trình tự kiểm tra mã trùng và các liên kết trước khi lưu.
 
@@ -273,6 +275,6 @@ Khi mở ứng dụng, mỗi lớp đang mở phải có đủ hai hồ sơ. V�
 
 Ngày tạo và ngày cập nhật của lớp phải hợp lệ. Ngày cập nhật phải từ ngày tạo trở đi. Khi phát hiện ngày sai trong tệp lớp, ứng dụng dừng ghi để giữ nguyên dữ liệu gốc.
 
-Khi mở dữ liệu cũ hợp lệ, ứng dụng đồng bộ mã hợp đồng lớp và cập nhật mã liên kết của từng phiếu thu. Nếu lớp thiếu hợp đồng, ứng dụng lấy lại hợp đồng đã xóa trước đây hoặc tạo hợp đồng mới với phí dịch vụ 0 đồng. Hợp đồng của lớp đang khóa được ghi ở trạng thái **Đã hủy**. Nếu nhiều hợp đồng cùng cần một mã, ứng dụng dừng đồng bộ để kiểm tra.
+Khi mở dữ liệu cũ hợp lệ, ứng dụng đồng bộ mã hợp đồng lớp và cập nhật mã liên kết của từng phiếu thu. Nếu lớp thiếu hợp đồng, ứng dụng lấy lại hợp đồng đã xóa trước đây hoặc tạo hợp đồng mới. Hợp đồng lớp mới và **mọi hợp đồng lớp chưa từng có phiếu thu** tự nhận phí bằng hai lần học phí theo giờ của lớp. Hợp đồng đã có phiếu thu giữ nguyên phí và lịch sử, kể cả khi phiếu đã hủy. Hợp đồng của lớp đang khóa được ghi ở trạng thái **Đã hủy**. Nếu nhiều hợp đồng cùng cần một mã, ứng dụng dừng đồng bộ để kiểm tra.
 
 Mã nguồn được chia thành [thực thể](src/entities), [cấu trúc dữ liệu](src/structures), [dịch vụ nghiệp vụ](src/services), [đọc và ghi dữ liệu](src/repositories), [tiện ích](src/utils) và [giao diện](src/ui). [Bộ kiểm thử backend](tests/backend_test.cpp) kiểm tra ghép lớp, trùng lịch, hợp đồng và khả năng khôi phục khi lưu lỗi.

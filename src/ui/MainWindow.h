@@ -155,6 +155,7 @@ private:
     QLabel* candidateExp = nullptr;
     QLabel* candidateArea = nullptr;
     QLabel* candidateFee = nullptr;
+    QLabel* candidateServiceFee = nullptr;
     QLabel* candidateSchedule = nullptr;
     QWidget* candidateDonutContainer = nullptr;
     QWidget* candidateScoreBreakdownContainer = nullptr;

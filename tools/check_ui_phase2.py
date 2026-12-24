@@ -404,17 +404,22 @@ check('Q_OBJECT' in contract_header and 'void classLockRequested(QString classId
       and 'connect(contractPage, &ContractPage::classLockRequested' in main
       and 'toggleClassLock(classId.toStdString())' in main,
       'the contract lock follows the linked class state and uses the same one-click action')
-check('contractFees' in contract and 'paymentPreset' in contract
+check('contractNotes' in contract and 'paymentPreset' in contract
       and 'service_.update(' in contract and 'service_.addPayment(' in contract
       and all(action in contract_rows for action in ('contractView', 'contractEdit', 'contractPay', 'contractPdf'))
       and all(token not in contract for token in ('contractCancel', 'service_.cancel(', 'service_.create(', 'service_.remove(')),
       'contracts support viewing, editing, payment and PDF export while cancellation follows the class')
-check('"Chưa đặt phí"' in contract and 'c.commission == 0 ? 4' in contract
-      and 'paymentFilter_->itemText(4)' in contract
-      and 'record.active && paid < record.commission' in contract_rows
-      and 'commission->text().toLongLong() == 0' in body(contract, 'ContractPage::editContract')
-      and 'Chưa đặt phí (0 đ)' in body(contract, 'ContractPage::contractHtml'),
-      'zero fees are shown as unset, have a separate filter and disable collection')
+contract_edit = body(contract, 'ContractPage::editContract')
+check('ContractService::classServiceFee(record.hourlyRate)' in body(contract, 'classFeeText')
+      and 'display("Phí dịch vụ cố định", classFeeText(record))' in contract_edit
+      and 'if (legacyFee) record.commission =' in contract_edit
+      and 'row("Phí cố định", classFeeText(record))' in body(contract, 'ContractPage::contractHtml')
+      and 'Chưa đặt phí' not in contract,
+      'class fees are displayed consistently and only individual agreements allow fee edits')
+check('hasZeroFee && paymentFilter_->count() == zeroFeeIndex' in contract
+      and 'c.commission == 0 ? zeroFeeIndex' in contract
+      and 'record.active && paid < record.commission' in contract_rows,
+      'a separate filter is available for zero fees and they disable collection')
 contract_details = body(contract, 'ContractPage::viewDetails')
 void_payment = body(contract, 'ContractPage::voidPayment')
 check('void ledgerChanged();' in contract_header

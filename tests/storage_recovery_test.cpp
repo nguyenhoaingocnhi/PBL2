@@ -578,6 +578,38 @@ void protectLedgerBetweenSaves() {
     CHECK(fresh.classes.size() == 1 && data.get("class.txt") == original && data.get("contracts.txt").empty());
 }
 
+void fillUnsetClassFee() {
+    TestDirectory data;
+    seedLedger(data);
+    const std::string original = "C|CTC1|CLASS|LH001|01/01/2026|150000|0|1|Ghi chú cũ\n";
+    data.put("contracts.txt", original);
+    LoadedLists lists;
+    CHECK(FileManager::protectLoadedFiles());
+    ContractService book(lists.students, lists.tutors, lists.classes);
+    std::string error;
+    CHECK(book.outstanding("CTC1") == 300000 && data.get("contracts.txt") == original);
+    CHECK(book.ensureClassContracts(error));
+    const auto saved = data.get("contracts.txt");
+    CHECK(saved.find("|150000|300000|1|Ghi chú cũ") != std::string::npos);
+    CHECK(book.reload(error) && book.ensureClassContracts(error) && data.get("contracts.txt") == saved);
+    CHECK(book.addPayment({"", "CTC1", "03/01/2026", 300000, ""}, error));
+    CHECK(book.reload(error) && book.outstanding("CTC1") == 0 && book.totalRevenue() == 300000);
+}
+
+void preserveFeeWithVoidedReceipt() {
+    TestDirectory data;
+    seedLedger(data);
+    LoadedLists lists;
+    CHECK(FileManager::protectLoadedFiles());
+    ContractService book(lists.students, lists.tutors, lists.classes);
+    std::string error;
+    CHECK(book.voidPayment("PAY1", "Ghi nhầm", error));
+    const auto saved = data.get("contracts.txt");
+    CHECK(book.reload(error) && book.ensureClassContracts(error));
+    CHECK(book.hasPaymentHistory("CTC1") && book.totalPaid("CTC1") == 0);
+    CHECK(book.outstanding("CTC1") == 400000 && data.get("contracts.txt") == saved);
+}
+
 void ambiguousLedgerIsReadOnly() {
     TestDirectory data;
     seedLedger(data);
@@ -596,7 +628,7 @@ void ambiguousLedgerIsReadOnly() {
     CHECK(!page.voidPayment("PAY1", "Sai ngày", error));
     CHECK(page.find("CTC1"));
     auto edit = *page.find("CTC1");
-    edit.commission = 450000;
+    edit.notes = "Thay đổi ghi chú";
     CHECK(!page.update(edit.id, edit, error));
     CHECK(page.totalPaid("CTC1") == 150000 && page.outstanding("CTC1") == 250000);
     CHECK(data.get("contracts.txt") == ambiguous);
@@ -614,7 +646,7 @@ void conflictingClassesKeepExistingContracts() {
     CHECK(data.get("contracts.txt") == ledger && !book.forClass("LH002"));
 
     FileManager::setDataDirectory(data.dir.string());
-    const auto existing = ledger + "C|CTC2|CLASS|LH002|01/01/2026|150000|400000|1|\n";
+    const auto existing = ledger + "C|CTC2|CLASS|LH002|01/01/2026|150000|300000|1|\n";
     data.put("contracts.txt", existing);
     LoadedLists fresh;
     CHECK(FileManager::protectLoadedFiles());
@@ -669,6 +701,8 @@ int main() {
         protectLoadedFilesBetweenSaves();
         failedProfileLock();
         protectLedgerBetweenSaves();
+        fillUnsetClassFee();
+        preserveFeeWithVoidedReceipt();
         ambiguousLedgerIsReadOnly();
         conflictingClassesKeepExistingContracts();
         invalidGradesDoNotRewriteOldRows();

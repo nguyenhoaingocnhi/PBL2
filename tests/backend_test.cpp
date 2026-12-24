@@ -1628,11 +1628,13 @@ static void checkDemoBalance(Vector<Student*>& students, Vector<Tutor*>& tutors,
     }
 
     // Phiếu của lớp đã khóa vẫn tính vào doanh thu, nhưng không còn số tiền phải thu.
-    size_t noFee = 0, canceled = 0, canceledWithPayments = 0;
+    size_t canceled = 0, canceledWithPayments = 0;
+    int64_t due = 0;
     array<size_t, 13> unpaid{}, partial{}, full{};
     for (auto& contract : ledger.contracts()) {
         auto paid = ledger.totalPaid(contract.id);
         CHECK(contract.issuedDate.substr(6) == "2026");
+        CHECK(contract.hourlyRate > 0 && contract.commission == 2 * contract.hourlyRate);
         if (!contract.active) {
             ++canceled;
             CHECK(ledger.outstanding(contract.id) == 0);
@@ -1641,31 +1643,27 @@ static void checkDemoBalance(Vector<Student*>& students, Vector<Tutor*>& tutors,
         } else {
             ++active;
             CHECK(ledger.outstanding(contract.id) == contract.commission - paid);
-        }
-        if (contract.commission == 0) {
-            ++noFee;
-            CHECK(paid == 0 && ledger.outstanding(contract.id) == 0);
-            continue;
+            due += ledger.outstanding(contract.id);
         }
         int month = stoi(contract.issuedDate.substr(3, 2));
         if (!paid) ++unpaid[month];
         else if (paid < contract.commission) ++partial[month];
         else ++full[month];
     }
-    CHECK(active == 48 && canceled == 48 && noFee == 24);
+    CHECK(active == 48 && canceled == 48 && due == 12500000);
     CHECK(canceledWithPayments == 8);
     auto monthlyAverage = total / 12;
     int64_t revenue = 0;
     for (int month = 1; month <= 12; ++month) {
         CHECK(starts[month] > 0 && starts[month] + 1 >= monthlyAverage && starts[month] <= monthlyAverage + 1);
         CHECK(partial[month] == 1 && full[month] == 1);
-        CHECK(unpaid[month] == (month <= 4 ? 0u : 1u));
+        CHECK(month <= 4 ? unpaid[month] == 0 : unpaid[month] >= 1);
         auto collected = ledger.revenueByMonth(2026, month);
         CHECK(collected > 0);
         revenue += collected;
     }
     CHECK(revenue == ledger.totalRevenue());
-    CHECK(ledger.payments().size() == 24 && revenue == 7750000);
+    CHECK(ledger.payments().size() == 24 && revenue == 6040000);
 }
 
 static void testCleanSampleData() {
@@ -1798,7 +1796,7 @@ static void testClassContractRules() {
     Vector<TutoringClass*> classes{&lesson};
     ContractService ledger(students, tutors, classes);
     string error;
-    ContractRecord contract{"CTC720", "CLASS", "LH720", localDate(-2), 150000, 400000, true, ""};
+    ContractRecord contract{"CTC720", "CLASS", "LH720", localDate(-2), 150000, 0, true, ""};
     CHECK(ContractService::classContractId("LH001") == "CTC1");
     CHECK(ContractService::classContractId("LH094") == "CTC94");
     CHECK(ContractService::classContractId("LH1000") == "CTC1000");
@@ -1837,6 +1835,14 @@ static void testClassContractRules() {
 
     // Có thể lập từ ngày tạo lớp, kể cả khi buổi học đầu tiên là ngày mai.
     CHECK(ledger.create(contract, error));
+    CHECK(ledger.outstanding(contract.id) == 300000);
+    contract.commission = 300000;
+    for (int fee : {0, 200000, 400000}) {
+        invalid = contract;
+        invalid.commission = fee;
+        CHECK(!ledger.update(contract.id, invalid, error));
+        CHECK(ledger.outstanding(contract.id) == 300000);
+    }
     for (int offset : {-3, 1}) {
         invalid = contract;
         invalid.issuedDate = localDate(offset);
@@ -1852,7 +1858,7 @@ static void testClassContractRules() {
     CHECK(!ledger.update(contract.id, contract, error));
     contract.issuedDate = receipt.paidDate;
     CHECK(ledger.update(contract.id, contract, error));
-    CHECK(ledger.outstanding(contract.id) == 250000);
+    CHECK(ledger.outstanding(contract.id) == 150000);
 
     // Không cho phép hủy riêng hợp đồng khi lớp vẫn đang mở.
     CHECK(!ledger.cancel(contract.id, error) && !error.empty());
@@ -1861,7 +1867,7 @@ static void testClassContractRules() {
     CHECK(!ledger.update(contract.id, contract, error));
     CHECK(!ledger.remove(contract.id, error));
     CHECK(ledger.reload(error));
-    CHECK(ledger.outstanding(contract.id) == 250000);
+    CHECK(ledger.outstanding(contract.id) == 150000);
     CHECK(ledger.totalRevenue() == receipt.amount);
     auto* saved = ledger.find(contract.id);
     CHECK(saved && saved->active && !saved->canceledWithClass &&
@@ -1896,10 +1902,10 @@ static void testContractModule() {
     otherStudent->setPersonID("SV711");
     students.push_back(otherStudent);
     Vector<Tutor*> tutors;
-    tutors.push_back(makeTutor("GS710", "Nam", {"Toan"}, 4, "150000", "T2,T4", {"Hai Chau"}));
+    tutors.push_back(makeTutor("GS710", "Nam", {"Toan"}, 4, "200000", "T2,T4", {"Hai Chau"}));
     Vector<TutoringClass*> classes;
     classes.push_back(new TutoringClass("LH710", "SV710", "GS710", "Toan", "T2",
-        "01/11/2026", TutoringClass::OPEN, "150000", "01/11/2026", "01/11/2026"));
+        "01/11/2026", TutoringClass::OPEN, "200000", "01/11/2026", "01/11/2026"));
 
     ContractService contracts(students, tutors, classes);
     CHECK(contracts.contracts().empty());
@@ -1908,8 +1914,8 @@ static void testContractModule() {
     item.type = "CLASS";
     item.referenceId = "LH710";
     item.issuedDate = "01/11/2026";
-    item.hourlyRate = 150000;
-    item.commission = 400000;
+    item.hourlyRate = 200000;
+    item.commission = 500000; // Khi lập hợp đồng lớp, đơn giá quyết định phí.
     item.notes = "Hop dong lop Toan";
     string error;
     CHECK(contracts.create(item, error));
@@ -2007,7 +2013,7 @@ static void testContractModule() {
     CHECK(reopened.reload(error));
     const auto* restored = reopened.find(classContract);
     CHECK(restored && restored->active && !restored->canceledWithClass && restored->referenceId == "LH710" &&
-          restored->issuedDate == "01/11/2026" && restored->hourlyRate == 150000 &&
+          restored->issuedDate == "01/11/2026" && restored->hourlyRate == 200000 &&
           restored->commission == 400000 && restored->notes == "Hop dong lop Toan");
     CHECK(reopened.contracts().size() == 3 && reopened.payments().size() == 2);
     CHECK(reopened.totalPaid(classContract) == 400000 && reopened.outstanding(classContract) == 0);
@@ -2367,9 +2373,10 @@ static void testSoftDeleteAndRestore() {
     CHECK(ledger.contracts().size() == 1 && generated && generated->type == "CLASS" &&
           generated->active && generated->referenceId == "LH900" &&
           generated->issuedDate == lesson.getCreatedAt() && generated->hourlyRate == 150000 &&
-          generated->commission == 0);
+          generated->commission == 300000 && ledger.outstanding(generated->id) == 300000);
+    CHECK(containsRow("contracts.txt", "C|CTC900|CLASS|LH900|01/09/2026|150000|300000|1|"));
     CHECK(!ledger.remove("CTC900", error));
-    ContractRecord contract{"CTC900", "CLASS", "LH900", "02/09/2026", 150000, 400000, true, "Đợt 1"};
+    ContractRecord contract{"CTC900", "CLASS", "LH900", "02/09/2026", 150000, 300000, true, "Đợt 1"};
     CHECK(ledger.update("CTC900", contract, error));
 
     // Khóa lớp giải phóng lịch, sĩ số và hủy hiệu lực hợp đồng chưa có khoản thu.
@@ -2403,7 +2410,7 @@ static void testSoftDeleteAndRestore() {
     CHECK(containsRow("student.txt", "DELETED|" + studentRow));
     CHECK(containsRow("tutor.txt", "DELETED|" + tutorRow));
     CHECK(containsRow("class.txt", "LOCKED|" + lesson.toString()));
-    CHECK(containsRow("contracts.txt", "C|CTC900|CLASS|LH900|02/09/2026|150000|400000|0|Đợt 1|CLASS"));
+    CHECK(containsRow("contracts.txt", "C|CTC900|CLASS|LH900|02/09/2026|150000|300000|0|Đợt 1|CLASS"));
     reopen();
     CHECK(students.empty() && tutors.empty() && classes.empty() && ledger.contracts().size() == 1);
     auto deletedStudents = FileManager::deletedStudents();
@@ -2449,7 +2456,7 @@ static void testSoftDeleteAndRestore() {
     CHECK(!service.unlockClass("LH900", error)); // Cùng mã chỉ có một lớp đang mở.
     CHECK(classes.size() == 1 && classes[0]->getSchedule() == slot && service.isAssignedTo("SV900", "GS900"));
     CHECK(ledger.reload(error) && ledger.contracts().size() == 2);
-    CHECK(ledger.find("CTC900") && ledger.find("CTC900")->active && ledger.outstanding("CTC900") == 400000);
+    CHECK(ledger.find("CTC900") && ledger.find("CTC900")->active && ledger.outstanding("CTC900") == 300000);
     CHECK(ledger.find("CTC901") && !ledger.find("CTC901")->active && ledger.find("CTC901")->referenceId == "LH901");
     reopen();
     CHECK(classes.size() == 1 && classes[0]->toString() == lesson.toString());
@@ -2461,7 +2468,7 @@ static void testSoftDeleteAndRestore() {
 
     // Khôi phục đúng hợp đồng cũ. Lớp bị khóa sau đó vẫn giữ hợp đồng đã hủy.
     CHECK(ledger.contracts().size() == 2 && ledger.deletedContracts().empty());
-    CHECK(ledger.find("CTC900") && ledger.find("CTC900")->active && ledger.outstanding("CTC900") == 400000);
+    CHECK(ledger.find("CTC900") && ledger.find("CTC900")->active && ledger.outstanding("CTC900") == 300000);
     CHECK(ledger.find("CTC901") && !ledger.find("CTC901")->active);
     CHECK(!ledger.remove("CTC901", error));
     auto replacement = contract;
@@ -2479,7 +2486,7 @@ static void testSoftDeleteAndRestore() {
     CHECK(tutors.size() == 1 && tutors[0]->getCurrentStudents() == 1);
     reopen();
     CHECK(ledger.find("CTC900") && ledger.find("CTC900")->active);
-    CHECK(ledger.totalPaid("CTC900") == 100000 && ledger.outstanding("CTC900") == 300000);
+    CHECK(ledger.totalPaid("CTC900") == 100000 && ledger.outstanding("CTC900") == 200000);
 
     // Đã thu một phần: giữ phí, biên nhận và doanh thu, không thu phần còn lại.
     CHECK(service.lockClass("LH900", error));
@@ -2491,7 +2498,7 @@ static void testSoftDeleteAndRestore() {
     CHECK(ledger.contracts().size() == 2 && ledger.find("CTC900") && ledger.find("CTC900")->notes == contract.notes);
     auto* canceled = ledger.find("CTC900");
     CHECK(canceled && !canceled->active && canceled->referenceId == "LH900" &&
-          canceled->hourlyRate == 150000 && canceled->commission == 400000);
+          canceled->hourlyRate == 150000 && canceled->commission == 300000);
     CHECK(ledger.deletedContracts().empty() && ledger.find("CTC901") && !ledger.find("CTC901")->active);
     CHECK(ledger.payments().size() == 1 && ledger.payments()[0].id == "PAY1");
     CHECK(ledger.totalPaid("CTC900") == 100000 && ledger.outstanding("CTC900") == 0);
@@ -2521,10 +2528,10 @@ static void testSoftDeleteAndRestore() {
           restored->commission == contract.commission && restored->notes == contract.notes);
     CHECK(ledger.contracts().size() == 2 && ledger.find("CTC901") && !ledger.find("CTC901")->active);
     CHECK(ledger.payments().size() == 1 && ledger.payments()[0].id == "PAY1");
-    CHECK(ledger.totalPaid("CTC900") == 100000 && ledger.outstanding("CTC900") == 300000);
+    CHECK(ledger.totalPaid("CTC900") == 100000 && ledger.outstanding("CTC900") == 200000);
     CHECK(ledger.totalRevenue() == 100000);
     CHECK(ledger.addPayment({"PAY2", "CTC900", "03/09/2026", 50000, ""}, error));
-    CHECK(ledger.outstanding("CTC900") == 250000 && ledger.totalRevenue() == 150000);
+    CHECK(ledger.outstanding("CTC900") == 150000 && ledger.totalRevenue() == 150000);
 
     // Không còn lớp nào tham chiếu hai hồ sơ này, chỉ còn hợp đồng trực tiếp.
     tutors.push_back(makeTutor("GS901", "Nữ", {"Toán"}, 3, "150000", slot, {"Hải Châu"}));
@@ -2593,9 +2600,9 @@ static void testCompletedClassContractMigration() {
         CHECK(first && first->commission == 300000 && first->notes == "Giữ nguyên phí");
         const auto* second = ledger.forClass("LH008");
         CHECK(second && second->id == "CTC8" && second->active == secondOpen &&
-              second->canceledWithClass == !secondOpen && second->commission == 200000 &&
+              second->canceledWithClass == !secondOpen && second->commission == 300000 &&
               second->notes == "Hủy riêng");
-        CHECK(ledger.outstanding("CTC8") == (secondOpen ? 200000 : 0));
+        CHECK(ledger.outstanding("CTC8") == (secondOpen ? 300000 : 0));
         CHECK(ledger.contracts().size() == 2 && ledger.payments().size() == 1);
         CHECK(!ledger.payments().empty() && ledger.payments()[0].id == "PAY19" &&
               ledger.payments()[0].contractId == "CTC7" && ledger.payments()[0].amount == 125000);
@@ -2799,9 +2806,9 @@ static void testUnlockAfterProfileChanges() {
     CHECK(ledger.reload(error) && ledger.contracts().size() == 2 && ledger.totalRevenue() == 100000);
     const auto* other = ledger.forClass("LH042");
     CHECK(other && other->id == "CTC42" && other->active && !other->canceledWithClass &&
-          other->notes == "Hủy riêng" && other->hourlyRate == 150000 && other->commission == 200000);
+          other->notes == "Hủy riêng" && other->hourlyRate == 150000 && other->commission == 300000);
     CHECK(!ledger.cancel("CTC42", error));
-    CHECK(ledger.outstanding("CTC42") == 200000 && ledger.totalRevenue() == 100000);
+    CHECK(ledger.outstanding("CTC42") == 300000 && ledger.totalRevenue() == 100000);
     // Hồ sơ đã khác với lớp cũ ở một số điểm. Vẫn ngăn thay đổi làm mất thêm môn hoặc lịch.
     auto loseMath = student;
     loseMath.setNeedSubjects({"Ngữ văn"});
@@ -2956,12 +2963,12 @@ static void testOpenClassWithLegacyCancellation() {
         const auto* first = ledger.forClass("LH001");
         const auto* paid = ledger.forClass("LH091");
         CHECK(first && first->active && !first->canceledWithClass && first->id == "CTC1" &&
-              first->notes == "Hủy phí lớp học thử" && first->commission == 400000);
+              first->notes == "Hủy phí lớp học thử" && first->commission == 280000);
         CHECK(paid && paid->active && !paid->canceledWithClass && paid->id == "CTC91" &&
               paid->hourlyRate == 140000 && paid->commission == 300000);
         CHECK(ledger.contracts().size() == 2 && ledger.payments().size() == 1 &&
               ledger.payments()[0].id == "PAY25" && ledger.payments()[0].contractId == "CTC91");
-        CHECK(ledger.totalRevenue() == 300000 && ledger.outstanding("CTC1") == 400000 &&
+        CHECK(ledger.totalRevenue() == 300000 && ledger.outstanding("CTC1") == 280000 &&
               ledger.outstanding("CTC91") == 0 && ledger.totalPaid("CTC91") == 300000);
     };
     CHECK(ledger.reload(error) && contents() == legacy);
@@ -2973,7 +2980,7 @@ static void testOpenClassWithLegacyCancellation() {
     CHECK(ledger.ensureClassContracts(error));
     const string saved = contents();
     CHECK(saved.find("|MANUAL") == string::npos);
-    CHECK(saved.find("C|CTC1|CLASS|LH001|01/09/2026|140000|400000|1|Hủy phí lớp học thử") != string::npos);
+    CHECK(saved.find("C|CTC1|CLASS|LH001|01/09/2026|140000|280000|1|Hủy phí lớp học thử") != string::npos);
     CHECK(saved.find("C|CTC91|CLASS|LH091|01/09/2026|140000|300000|1|") != string::npos);
     CHECK(ledger.reload(error) && ledger.ensureClassContracts(error) && saved == contents());
     checkOpen();
@@ -3232,7 +3239,7 @@ static void testEnsureClassContracts() {
         out << "C|CTC4|CLASS|LH001|03/09/2026|150000|200000|1|Đã thu một phần\n"
             << "P|PAY7|CTC4|04/09/2026|50000|Chuyển khoản\n"
             << "C|CTC5|CLASS|LH002|04/09/2026|150000|250000|0|Hủy thủ công\n"
-            << "DELETED|C|CTC8|CLASS|LH003|05/09/2026|150000|300000|1|Lớp cũ\n"
+            << "DELETED|C|CTC8|CLASS|LH003|05/09/2026|150000|0|1|Lớp cũ\n"
             << "DELETED|C|CTC9|CLASS|LH005|06/09/2026|150000|350000|0|Đã xóa cùng lớp\n";
     }
     auto classes = FileManager::loadClasses();
@@ -3280,8 +3287,8 @@ static void testEnsureClassContracts() {
     CHECK(ledger.totalRevenue() == 50000 && ledger.outstanding("CTC1") == 150000);
     const auto* second = ledger.find("CTC2");
     CHECK(second && second->active && !second->canceledWithClass && second->referenceId == "LH002" &&
-          second->commission == 250000 && second->notes == "Hủy thủ công");
-    CHECK(ledger.outstanding("CTC2") == 250000);
+          second->commission == 300000 && second->notes == "Hủy thủ công");
+    CHECK(ledger.outstanding("CTC2") == 300000);
     CHECK(!ledger.remove("CTC2", error));
     const auto* recovered = ledger.find("CTC3");
     CHECK(recovered && recovered->active && recovered->referenceId == "LH003" &&
@@ -3290,13 +3297,13 @@ static void testEnsureClassContracts() {
     const auto* generated = ledger.find("CTC4");
     CHECK(generated && generated->active && generated->type == "CLASS" &&
           generated->referenceId == "LH004" && generated->issuedDate == "01/09/2026" &&
-          generated->hourlyRate == 150000 && generated->commission == 0);
+          generated->hourlyRate == 150000 && generated->commission == 300000);
     const auto* locked = ledger.forClass("LH005");
     CHECK(locked && !locked->active && locked->canceledWithClass && locked->id == "CTC5" &&
-          locked->commission == 350000 && ledger.outstanding(locked->id) == 0);
+          locked->commission == 300000 && ledger.outstanding(locked->id) == 0);
     const auto* missing = ledger.forClass("LH006");
     CHECK(missing && !missing->active && missing->canceledWithClass && missing->id == "CTC6" &&
-          missing->commission == 0 && ledger.outstanding(missing->id) == 0);
+          missing->commission == 300000 && ledger.outstanding(missing->id) == 0);
 
     // Mở lại lớp phải cập nhật lịch dạy và số học sinh của đúng gia sư.
     CHECK(tutors[4]->getCurrentStudents() == 0 && tutors[5]->getCurrentStudents() == 0);
@@ -3305,17 +3312,18 @@ static void testEnsureClassContracts() {
     const auto* restored = ledger.find("CTC5");
     CHECK(restored && restored->active && restored->referenceId == "LH005" &&
           restored->issuedDate == "06/09/2026" && restored->hourlyRate == 150000 &&
-          restored->commission == 350000 && restored->notes == "Đã xóa cùng lớp");
+          restored->commission == 300000 && restored->notes == "Đã xóa cùng lớp");
     CHECK(ledger.deletedContracts().empty());
     CHECK(service.unlockClass("LH006", error));
     CHECK(ledger.reload(error));
     const auto* added = ledger.find("CTC6");
     CHECK(added && added->active && added->referenceId == "LH006" &&
-          added->issuedDate == "01/09/2026" && added->hourlyRate == 150000 && added->commission == 0);
+          added->issuedDate == "01/09/2026" && added->hourlyRate == 150000 && added->commission == 300000);
+    CHECK(ledger.outstanding("CTC6") == 300000);
     CHECK(classes.size() == 6 && ledger.contracts().size() == 6 && ledger.totalRevenue() == 50000);
     CHECK(service.isAssignedTo("SV905", "GS905") && service.isAssignedTo("SV906", "GS906"));
     CHECK(tutors[4]->getCurrentStudents() == 1 && tutors[5]->getCurrentStudents() == 1);
-    CHECK(service.countInvalidClasses() == 0 && ledger.outstanding("CTC5") == 350000);
+    CHECK(service.countInvalidClasses() == 0 && ledger.outstanding("CTC5") == 300000);
     CHECK(FileManager::lockedClasses().empty() && ledger.deletedContracts().empty());
     CHECK(ledger.find("CTC2") && ledger.find("CTC2")->active);
     for (auto* item : classes) delete item;
@@ -3360,9 +3368,7 @@ static void testFirstLessonAfterPayment() {
     auto* old = ledger.forClass("LH001");
     CHECK(old);
     if (old) {
-        auto contract = *old;
-        contract.commission = 300000;
-        CHECK(ledger.update("CTC1", contract, error));
+        CHECK(old->commission == 300000);
         CHECK(ledger.addPayment({"", "CTC1", "02/09/2026", 100000, ""}, error));
         CHECK(!service.update("LH001", tuesday, error));
         tuesday.setStartDate("31/01/2095");
@@ -3457,11 +3463,8 @@ static void testClassChangesAndReceipts() {
 
     ContractService ledger(students, tutors, classes);
     auto* original = ledger.forClass("LH040");
-    CHECK(ledger.contracts().size() == 1 && original && original->id == "CTC40" && !original->commission);
+    CHECK(ledger.contracts().size() == 1 && original && original->id == "CTC40" && original->commission == 300000);
     if (original) {
-        auto contract = *original;
-        contract.commission = 300000;
-        CHECK(ledger.update("CTC40", contract, error));
         PaymentRecord receipt{"", "CTC40", "03/09/2026", 150000, "Đợt đầu"};
         CHECK(ledger.addPayment(receipt, error));
         CHECK(ledger.totalRevenue() == 150000 && ledger.outstanding("CTC40") == 150000);

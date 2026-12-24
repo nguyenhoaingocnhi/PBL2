@@ -54,19 +54,27 @@ int main(int argc, char** argv) {
          QString("SV001|Nguyễn An|0900000001|Đà Nẵng|Nam|01/01/2015|5|Toán,Tiếng Anh|T2 18:00-19:00|Giỏi||100000||false|area=Hải Châu|gradeYear=%1\n"
                  "SV002|Lê Chi|0900000003|Đà Nẵng|Nữ|01/01/2015|5|Toán,Tiếng Anh|T2 19:00-20:00|Giỏi||150000||false|area=Hải Châu|gradeYear=%1\n"
                  "SV003|Hà Mai|0900000004|Đà Nẵng|Nữ|01/01/2015|5||T3 18:00-19:00|Giỏi||100000||false|area=Hải Châu|gradeYear=%1\n"
+                 "SV005|Vũ Hà|0900000007|Đà Nẵng|Nữ|01/01/2015|5|Toán|T2 20:00-22:00|Giỏi||150000||false|area=Hải Châu|gradeYear=%1\n"
                  "DELETED|SV004|Phạm Lan|0900000005|Đà Nẵng|Nữ|01/01/2015|5|Toán|T4 18:00-19:00|Giỏi||150000||false|area=Hải Châu|gradeYear=%1\n").arg(year));
     save("tutor.txt",
-         "GS001|Trần Bình|0900000002|Đà Nẵng|Nam|01/01/1990|Toán,Tiếng Anh|Đại học|5||120000|T2 18:00-20:00|Hải Châu|true|2|grades=5\n"
+         "GS001|Trần Bình|0900000002|Đà Nẵng|Nam|01/01/1990|Toán,Tiếng Anh|Đại học|5||120000|T2 18:00-22:00|Hải Châu|true|2|grades=5\n"
          "GS002|Ngô Minh|123|Đà Nẵng|Nam|01/01/1990|Toán|Đại học|5||0|T3 18:00-19:00|Hải Châu|true|0|grades=5\n"
+         "GS004|Mai Sơn|0900000008|Đà Nẵng|Nam|01/01/1990|Toán|Đại học|5||145000|T2 20:00-22:00|Hải Châu|true|0|grades=5\n"
          "DELETED|GS003|Lê Tú|0900000006|Đà Nẵng|Nam|01/01/1990|Toán|Đại học|5||120000|T4 18:00-19:00|Hải Châu|true|0|grades=5\n");
     save("class.txt", "LH001|SV001|GS001|5 - Toán|T2 18:00-19:00|05/01/2026|Đang mở|120000|01/01/2026|05/01/2026|5||\n"
                       "LH002|SV002|GS001|5 - Toán|T2 19:00-20:00|31/01/2095|Đang mở|120000|01/01/2026|05/01/2026|5||\n"
                       "LOCKED|LH003|SV004|GS003|5 - Toán|T4 18:00-19:00|07/01/2026|Đang mở|120000|01/01/2026|07/01/2026|5||\n");
     const QString ledger = "C|CTC1|CLASS|LH001|05/01/2026|120000|250000|1|\n"
-                           "C|CTC2|CLASS|LH002|05/01/2026|120000|0|1|\n"
-                           "C|CTC3|CLASS|LH003|07/01/2026|120000|0|0||CLASS\n"
+                           "C|CTC2|CLASS|LH002|05/01/2026|120000|%1|1|\n"
+                           "C|CTC3|CLASS|LH003|07/01/2026|120000|%2|0||CLASS\n"
                            "P|PAY1|CTC1|05/01/2026|100000|\n";
-    save("contracts.txt", ledger);
+    save("contracts.txt", ledger.arg(180000).arg(0));
+    const auto readLedger = [&] {
+        QFile file(data.filePath("contracts.txt"));
+        check(file.open(QIODevice::ReadOnly), "read contract ledger");
+        return QString::fromUtf8(file.readAll());
+    };
+    const QString migrated = ledger.arg(240000).arg(240000);
 
     QTimer guard;
     QString expectedProfile;
@@ -108,6 +116,8 @@ int main(int argc, char** argv) {
         window.resize(1000, 640);
         app.processEvents();
         check(FileManager::storageError().empty(), "read fixtures");
+        const auto openingLedger = readLedger();
+        check(openingLedger.endsWith(migrated), "recalculate both fees without receipts, preserve paid contract");
         auto* pages = control<QStackedWidget>(&window, "contentStack");
         auto* noSlots = control<QLabel>(&window, "dashboardNoSchedule");
         check(noSlots->isVisible() && noSlots->text().endsWith('2'), "exhausted schedule on dashboard");
@@ -218,8 +228,8 @@ int main(int argc, char** argv) {
         });
         control<QPushButton>(archivedActions, "classEdit")->click();
         check(viewed && control<QComboBox>(&window, "matchStudentCombo")->findData("SV004") < 0 &&
-              control<QTableWidget>(&window, "studentTable")->rowCount() == 3 &&
-              control<QTableWidget>(&window, "tutorTable")->rowCount() == 2,
+              control<QTableWidget>(&window, "studentTable")->rowCount() == 4 &&
+              control<QTableWidget>(&window, "tutorTable")->rowCount() == 3,
               "viewing history leaves active profile lists unchanged");
         reset->click();
         // Các hồ sơ cũ vẫn có thể đổi trạng thái dù thiếu môn hoặc điện thoại sai định dạng.
@@ -304,6 +314,46 @@ int main(int argc, char** argv) {
                 auto* subjects = control<QListWidget>(&window, "matchSubjectList");
                 subjects->item(0)->setCheckState(Qt::Unchecked);
                 check(!next->isVisible() && !search->isEnabled(), "clear obsolete action");
+
+                selector->setCurrentIndex(selector->findData("SV005"));
+                search->click();
+                auto* candidates = control<QTableWidget>(&window, "matchCandidatesTable");
+                auto* preview = control<QLabel>(&window, "candidateServiceFee");
+                auto selectTutor = [&](QString id, QString fee) {
+                    const auto items = candidates->findItems(id, Qt::MatchContains);
+                    check(items.size() == 1, "find matching tutor");
+                    candidates->setCurrentItem(items.first());
+                    check(preview->isVisible() && preview->text().contains(fee), "show selected tutor service fee");
+                };
+                selectTutor("GS001", "240.000 đ");
+                selectTutor("GS004", "290.000 đ");
+                auto* accept = control<QPushButton>(&window, "acceptCandidate");
+                check(accept->isEnabled(), "create class with selected tutor");
+                QTimer::singleShot(0, &window, [&] {
+                    auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                    check(dialog, "confirm class creation");
+                    auto* fee = control<QLabel>(dialog, "classServiceFee");
+                    check(fee->isVisible() && fee->text() == "290.000 đ", "read-only fee in class confirmation");
+                    control<QPushButton>(dialog, "saveClass")->click();
+                    check(!dialog->isVisible(), "save without entering a service fee");
+                });
+                accept->click();
+                check(pages->currentIndex() == 4 && rowText(0) == "LH004", "show newly created class");
+                const auto contract = QString("C|CTC4|CLASS|LH004|%1|145000|290000|1|\n")
+                                          .arg(today.toString("dd/MM/yyyy"));
+                auto saved = readLedger();
+                check(saved.count(contract) == 1 && saved.remove(contract) == openingLedger,
+                      "save one contract with twice the hourly rate and preserve previous receipts");
+            }
+            if (index == 5) {
+                auto* contracts = control<QTableWidget>(&window, "contractTable_CLASS");
+                check(!contracts->isColumnHidden(3), "show service fees in a narrow window");
+                int row = 0;
+                while (row < contracts->rowCount() && contracts->item(row, 0)->data(Qt::UserRole) != "CTC4") ++row;
+                check(row < contracts->rowCount() &&
+                      contracts->cellWidget(row, 3)->findChild<QLabel*>()->text() == "290.000 đ" &&
+                      control<QPushButton>(contracts->cellWidget(row, 6), "contractPay")->isEnabled(),
+                      "new contract displays its fee and accepts payment immediately");
             }
         }
         control<QPushButton>(&window, "logout")->click();
@@ -319,8 +369,6 @@ int main(int argc, char** argv) {
         check(loginVisible, "login after logout");
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     }
-    QFile result(data.filePath("contracts.txt"));
-    check(result.open(QIODevice::ReadOnly) && result.readAll() == ledger.toUtf8(), "viewing classes preserves receipts");
     FileManager::setDataDirectory("");
     std::cout << "Admin UI checks passed\n";
 }
